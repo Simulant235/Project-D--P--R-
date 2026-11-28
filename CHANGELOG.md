@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0-alpha.1]
+
+- Ton über WASAPI statt waveOut (bleibt als Ersatz), Rückstand im Ton wird auf 50 ms gekürzt: insgesamt deutlich weniger Verzögerung
+
 ## [0.2.1-alpha.1]
 
 - Absturz beim Schließen des Spiels behoben (Raster-Threads beim Beenden)
