@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1-alpha.1]
+
+- Zufällige Abstürze in Songs (ungültiger Speicherzugriff beim Zeichnen) abgefangen: Textur, Bild- und Tiefenpuffer werden vorher geprüft
+- Ton wie im Hauptprojekt: WASAPI mit ca. 10 ms Puffer, Rückstand wird unhörbar abgebaut (kein Knacken mehr), Gerätewechsel (Kopfhörer) wird übernommen
+- Einstellung "Exklusiver Ton (andere Programme stumm)": noch weniger Verzögerung, wenn das Gerät 44,1 kHz/16 Bit exklusiv kann, sonst normaler Modus
+
 ## [0.3.0-alpha.1]
 
 - Ton über WASAPI statt waveOut (bleibt als Ersatz), Rückstand im Ton wird auf 50 ms gekürzt: insgesamt deutlich weniger Verzögerung

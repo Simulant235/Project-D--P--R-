@@ -280,7 +280,7 @@ bool g_xbrz_touched = false;   // xBRZ von Hand umgeschaltet
 HFONT g_font, g_font_big, g_font_tile;
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_unknown_ok{false};   // Bastler-Schalter, gilt für den laufenden Bau
-HWND g_ck_unknown;
+HWND g_ck_unknown, g_ck_excl;
 std::wstring g_built_toml[3];   // vom Bau-Thread, gelesen in WM_BUILD_DONE
 const UINT WM_STATUS = WM_APP + 1, WM_BUILD_DONE = WM_APP + 2, WM_GAME_FAILED = WM_APP + 3, WM_UPDATE_FOUND = WM_APP + 4,
            WM_UPDATE_DONE = WM_APP + 5, WM_GAME_CRASHED = WM_APP + 6;
@@ -386,6 +386,7 @@ void load_settings_ui() {
     const std::wstring lv = m.count(L"latency_ms") ? std::to_wstring(std::clamp(_wtoi(m[L"latency_ms"].c_str()), 50, 500)) : L"";
     SetWindowTextW(g_ed_latency, lv.c_str());
     SendMessageW(g_ck_latency, BM_SETCHECK, m[L"latency"] == L"on", 0);
+    SendMessageW(g_ck_excl, BM_SETCHECK, m[L"audio_exclusive"] == L"on", 0);
     EnableWindow(g_ed_latency, m[L"latency"] == L"on");
     EnableWindow(g_btn_lat_reset, m[L"latency"] == L"on");   // nur mit Häkchen
 }
@@ -409,6 +410,7 @@ void save_settings_ui() {
       << "xbrz = " << (g_xbrz_touched ? (ck(g_ck_xbrz) ? "on" : "off") : "auto") << "\n"
       << "xbrz_scale = " << (std::max((int)SendMessageW(g_cb_xbrz_lvl, CB_GETCURSEL, 0, 0), 0) + 2) << "\n"
       << "latency = " << (ck(g_ck_latency) ? "on" : "off") << "\n"
+      << "audio_exclusive = " << (ck(g_ck_excl) ? "on" : "off") << "\n"
       << latency_ui()
       << "lang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
@@ -1750,7 +1752,7 @@ HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, i
 
 enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
        ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_TESTS, ID_TEST_A, ID_TEST_B, ID_TEST_C,
-       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F };
+       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL };
 
 // Steuerelemente anlegen (auch nach Sprachwechsel, vorher destroy_ui)
 void build_ui() {
@@ -1789,6 +1791,9 @@ void build_ui() {
     SendMessageW(mk_combo(T(L"Bilder pro Sekunde (bald)", L"Frames per second (soon)"), 174, fps_names, 4, ID_SOON_F), CB_SETCURSEL, 0, 0);
     mk(L"BUTTON", L"", BS_CHECKBOX | WS_DISABLED, 40, 210, 18, 24, 0, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Texturfilter xBRZ (bald)", L"Texture filter xBRZ (soon)"), 0, 62, 212, 186, 24, 0, g_font, &g_set_ctl);
+    g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 210, 18, 24, ID_EXCL, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 417, 212, 310, 24,
+       ID_EXCL_LABEL, g_font, &g_set_ctl);
     const wchar_t* themes[] = {T(L"Wie Windows", L"Like Windows"), T(L"Hell", L"Light"), T(L"Dunkel", L"Dark")};
     g_cb_theme = mk_combo(T(L"Design (Launcher)", L"Theme (launcher)"), 238, themes, 3, ID_THEME);
     const wchar_t* langs[] = {L"Deutsch", L"English"};
@@ -1961,6 +1966,8 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             save_state();
             SendMessageW(g_ck_unknown, BM_SETCHECK, on, 0);
         }
+        else if (id == ID_EXCL_LABEL && HIWORD(wp) == STN_CLICKED)
+            SendMessageW(g_ck_excl, BM_SETCHECK, SendMessageW(g_ck_excl, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
         else if (id == ID_TESTS) show_test_page(true);
         else if (id == ID_TEST_BACK) show_test_page(false);
         else if (id == ID_TEST_RUN) { save_test(); show_test_page(false); SetWindowTextW(g_status, T(L"Testszenario gespeichert.", L"Test scenario saved.")); }

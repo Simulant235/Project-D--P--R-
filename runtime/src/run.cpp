@@ -32,6 +32,7 @@ static void load_settings(const std::string& path) {
         else if (k == "window") g_opt.window = on;
         else if (k == "overlay") g_opt.overlay = on;
         else if (k == "mute") g_opt.mute = on;
+        else if (k == "audio_exclusive") g_opt.audio_exclusive = on;
         else if (k == "lang") g_opt.lang = v;
     }
 }

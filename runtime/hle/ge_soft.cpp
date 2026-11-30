@@ -135,7 +135,7 @@ bool load_vertex(uint8_t* mem, const Fmt& f, uint32_t addr, V& out) {
 }
 
 // ---- Pixel
-struct Tex { uint32_t addr, bufw; int w, h, fmt; bool swz, clampu, clampv; };
+struct Tex { uint32_t addr, end, bufw; int w, h, fmt; bool swz, clampu, clampv; };
 
 uint32_t tex_byte_addr(const Tex& t, int x, int y, int bits) {
     if (!t.swz) return t.addr + (uint32_t)((y * (int)t.bufw + x) * bits / 8);
@@ -154,6 +154,8 @@ void sample(uint8_t* mem, const Tex& t, float fu, float fv, float* o) {
     int x = (int)std::floor(fu), y = (int)std::floor(fv);
     x = t.clampu ? std::clamp(x, 0, t.w - 1) : (x & (t.w - 1));
     y = t.clampv ? std::clamp(y, 0, t.h - 1) : (y & (t.h - 1));
+    static const int tb[8] = {16, 16, 16, 32, 4, 8, 16, 32};
+    if (tex_byte_addr(t, x, y, tb[t.fmt]) + 4 > t.end) { o[0] = o[1] = o[2] = o[3] = 0; return; }   // außerhalb der geprüften Textur
     switch (t.fmt) {
     case 3: { const uint32_t a = tex_byte_addr(t, x, y, 32); uint32_t c = 0; memcpy(&c, mem + a, 4); unpack16(c, 3, o); break; }
     case 0: case 1: case 2: { const uint32_t a = tex_byte_addr(t, x, y, 16); uint16_t c = 0; memcpy(&c, mem + a, 2); unpack16(c, t.fmt, o); break; }
@@ -391,7 +393,8 @@ void draw(uint8_t* mem, uint32_t arg) {
         c.tex.clampu = R[0xC7] & 1; c.tex.clampv = (R[0xC7] >> 8) & 1;
         static const int bits[8] = {16, 16, 16, 32, 4, 8, 16, 32};
         const uint32_t rows = (uint32_t)((c.tex.h + 7) & ~7), rowb = std::max<uint32_t>(c.tex.bufw * (uint32_t)bits[c.tex.fmt] / 8, 16);
-        if (!mem_valid(c.tex.addr, rows * rowb)) c.tex_on = false;   // Textur außerhalb Speicher: ohne Textur
+        if (!mem_valid(c.tex.addr, rows * rowb + 4)) c.tex_on = false;   // Textur außerhalb Speicher: ohne Textur
+        c.tex.end = c.tex.addr + rows * rowb + 4;
     }
     const int isz = f.it == 1 ? 1 : f.it == 2 ? 2 : 0;
     std::vector<V> vs((size_t)count);
@@ -405,7 +408,7 @@ void draw(uint8_t* mem, uint32_t arg) {
         if (ok[(size_t)i] && !f.through && c.tex_on) { vs[(size_t)i].u *= (float)c.tex.w; vs[(size_t)i].v *= (float)c.tex.h; }
     }
     if (isz) iaddr += (uint32_t)(count * isz); else vaddr += (uint32_t)(count * f.size);
-    if (!mem_valid(c.fb, 4) || !mem_valid(c.zb, 2)) return;
+    if (!mem_valid(c.fb, c.fbw * 272 * 4) || !mem_valid(c.zb, c.zbw * 272 * 2)) return;   // ganzer Bild- und Tiefenpuffer
     // Streifen parallel, jeder Streifen genau ein Thread, Primitiv-Reihenfolge pro Pixel bleibt (Blending, Tiefe)
     float ylo = 1e9f, yhi = -1e9f;
     for (int i = 0; i < count; i++)

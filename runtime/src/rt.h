@@ -23,6 +23,7 @@ struct Options {
     PspLogLevel log_level = PSP_LOG_INFO;
     int scale = 1;
     bool window = false;
+    bool audio_exclusive = false;   // settings.ini audio_exclusive: WASAPI exklusiv, andere Programme stumm
     bool mute = false;        // --mute: kein Ton
     bool overlay = false;     // --overlay: Leistungsanzeige gleich beim Start an (sonst F3)
     std::string settings_path;       // --settings <datei>
