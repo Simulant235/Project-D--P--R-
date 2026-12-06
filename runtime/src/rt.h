@@ -24,6 +24,8 @@ struct Options {
     int scale = 1;
     bool window = false;
     bool audio_exclusive = false;   // settings.ini audio_exclusive: WASAPI exklusiv, andere Programme stumm
+    bool fullscreen = false;        // settings.ini fullscreen: im Vollbild starten
+    std::string renderer = "soft";  // settings.ini renderer: soft (GDI) oder d3d11 (Grafikkarte)
     bool mute = false;        // --mute: kein Ton
     bool overlay = false;     // --overlay: Leistungsanzeige gleich beim Start an (sonst F3)
     std::string settings_path;       // --settings <datei>

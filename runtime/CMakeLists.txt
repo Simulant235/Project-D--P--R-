@@ -11,11 +11,12 @@ add_library(diva_runtime STATIC
     src/overlay.cpp
     src/pad_ps.cpp
     src/alpha_guard.cpp
+    gpu/gpu_d3d11.cpp
     vfpu/psp_vfpu.c
 )
 target_include_directories(diva_runtime PUBLIC include PRIVATE src)
 target_compile_features(diva_runtime PUBLIC cxx_std_20)
-target_link_libraries(diva_runtime PUBLIC winmm user32 gdi32 hid setupapi xinput pdh psapi ws2_32 shell32)
+target_link_libraries(diva_runtime PUBLIC winmm user32 gdi32 hid setupapi xinput pdh psapi ws2_32 shell32 d3d11 dxgi)
 set_source_files_properties(src/alpha_guard.cpp PROPERTIES COMPILE_DEFINITIONS
     "DIVA_ALPHA_EXPIRES_X=${DIVA_ALPHA_EXPIRES_X};DIVA_ALPHA_RELEASE_X=${DIVA_ALPHA_RELEASE_X}")
 if(MSVC)

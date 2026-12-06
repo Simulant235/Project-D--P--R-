@@ -280,7 +280,7 @@ bool g_xbrz_touched = false;   // xBRZ von Hand umgeschaltet
 HFONT g_font, g_font_big, g_font_tile;
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_unknown_ok{false};   // Bastler-Schalter, gilt für den laufenden Bau
-HWND g_ck_unknown, g_ck_excl;
+HWND g_ck_unknown, g_ck_excl, g_ck_full;
 std::wstring g_built_toml[3];   // vom Bau-Thread, gelesen in WM_BUILD_DONE
 const UINT WM_STATUS = WM_APP + 1, WM_BUILD_DONE = WM_APP + 2, WM_GAME_FAILED = WM_APP + 3, WM_UPDATE_FOUND = WM_APP + 4,
            WM_UPDATE_DONE = WM_APP + 5, WM_GAME_CRASHED = WM_APP + 6;
@@ -349,10 +349,16 @@ int default_scale() {
 
 void write_default_settings() {
     std::error_code ec;
-    if (fs::exists(settings_path(), ec)) return;
+    if (fs::exists(settings_path(), ec)) {
+        if (read_kv(settings_path()).count(L"gfx")) return;
+        set_setting("renderer", "d3d11");   // 0.4.0: Grafikkarte wird Standard, einmal für alte Einstellungen
+        set_setting("scale", std::to_string(default_scale()));
+        set_setting("gfx", "1");
+        return;
+    }
     std::ofstream f(settings_path());
     f << "# DIVA PSP Recomp: Einstellungen (schreibt der Launcher, Seite \"Einstellungen\")\n"
-      << "window = 1\nrenderer = soft\nscale = " << default_scale() << "\nfps = 30\nxbrz = auto\nlang = " << (g_en ? "en" : "de") << "\n"
+      << "window = 1\nrenderer = d3d11\ngfx = 1\nscale = " << default_scale() << "\nfps = 30\nxbrz = auto\nlang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
 }
 
@@ -361,7 +367,7 @@ void load_settings_ui() {
     auto m = read_kv(settings_path());
     auto sel = [](HWND cb, int idx) { SendMessageW(cb, CB_SETCURSEL, idx, 0); };
     int r = 1;   // ohne Eintrag: Direct3D 11 (Standard)
-    for (int i = 0; i < 4; i++) if (u8(m[L"renderer"]) == RENDERER_KEYS[i]) r = i;
+    if (u8(m[L"renderer"]) == "soft") r = 0;
     sel(g_cb_renderer, r);
     const int sc = _wtoi(m[L"scale"].c_str());
     int si = 1;
@@ -387,6 +393,7 @@ void load_settings_ui() {
     SetWindowTextW(g_ed_latency, lv.c_str());
     SendMessageW(g_ck_latency, BM_SETCHECK, m[L"latency"] == L"on", 0);
     SendMessageW(g_ck_excl, BM_SETCHECK, m[L"audio_exclusive"] == L"on", 0);
+    SendMessageW(g_ck_full, BM_SETCHECK, m[L"fullscreen"] == L"on", 0);
     EnableWindow(g_ed_latency, m[L"latency"] == L"on");
     EnableWindow(g_btn_lat_reset, m[L"latency"] == L"on");   // nur mit Häkchen
 }
@@ -405,12 +412,14 @@ void save_settings_ui() {
     f << "# DIVA PSP Recomp: Einstellungen (schreibt der Launcher, Seite \"Einstellungen\")\n"
       << "window = 1\n"
       << "renderer = " << RENDERER_KEYS[std::max(cur(g_cb_renderer), 0)] << "\n"
+      << "gfx = 1\n"
       << "scale = " << SCALES[std::max(cur(g_cb_scale), 0)] << "\n"
       << "fps = " << FPS[std::max(cur(g_cb_fps), 0)] << "\n"
       << "xbrz = " << (g_xbrz_touched ? (ck(g_ck_xbrz) ? "on" : "off") : "auto") << "\n"
       << "xbrz_scale = " << (std::max((int)SendMessageW(g_cb_xbrz_lvl, CB_GETCURSEL, 0, 0), 0) + 2) << "\n"
       << "latency = " << (ck(g_ck_latency) ? "on" : "off") << "\n"
       << "audio_exclusive = " << (ck(g_ck_excl) ? "on" : "off") << "\n"
+      << "fullscreen = " << (ck(g_ck_full) ? "on" : "off") << "\n"
       << latency_ui()
       << "lang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
@@ -1752,7 +1761,7 @@ HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, i
 
 enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
        ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_TESTS, ID_TEST_A, ID_TEST_B, ID_TEST_C,
-       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL };
+       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL };
 
 // Steuerelemente anlegen (auch nach Sprachwechsel, vorher destroy_ui)
 void build_ui() {
@@ -1780,13 +1789,13 @@ void build_ui() {
 
     // Seite Einstellungen (wie im Hauptprojekt; Grafik kommt erst per Update)
     mk(L"STATIC", T(L"Einstellungen (gelten für alle Spiele)", L"Settings (apply to all games)"), 0, 30, 75, 600, 30, 0, g_font_tile, &g_set_ctl);
-    // "(bald)": Liste lässt sich aufklappen, die Auswahl springt aber zurück (ID_SOON_*)
+    // "(bald)": Liste lässt sich aufklappen, die Auswahl springt aber zurück (ID_SOON_*); Vulkan im Renderer ebenso
     const wchar_t* renderers[] = {T(L"Software (CPU, GDI)", L"Software (CPU, GDI)"), T(L"Direct3D 11 (Grafikkarte)", L"Direct3D 11 (graphics card)"),
-                                  T(L"Vulkan", L"Vulkan")};
-    SendMessageW(mk_combo(T(L"Renderer (bald)", L"Renderer (soon)"), 110, renderers, 3, ID_SOON_R), CB_SETCURSEL, 0, 0);
+                                  T(L"Vulkan (bald)", L"Vulkan (soon)")};
+    g_cb_renderer = mk_combo(L"Renderer", 110, renderers, 3, ID_SOON_R);
     const wchar_t* scales[] = {L"1×  480×272 (Original)", L"2×  960×544", L"3×  1440×816", L"4×  1920×1088 (1080p)", L"6×  2880×1632 (1440p)",
                                L"8×  3840×2176 (4K)"};
-    SendMessageW(mk_combo(T(L"Auflösung (intern) (bald)", L"Resolution (internal) (soon)"), 142, scales, 6, ID_SOON_S), CB_SETCURSEL, 0, 0);
+    g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 142, scales, 6, ID_SOON_S);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
     SendMessageW(mk_combo(T(L"Bilder pro Sekunde (bald)", L"Frames per second (soon)"), 174, fps_names, 4, ID_SOON_F), CB_SETCURSEL, 0, 0);
     mk(L"BUTTON", L"", BS_CHECKBOX | WS_DISABLED, 40, 210, 18, 24, 0, g_font, &g_set_ctl);
@@ -1798,10 +1807,11 @@ void build_ui() {
     g_cb_theme = mk_combo(T(L"Design (Launcher)", L"Theme (launcher)"), 238, themes, 3, ID_THEME);
     const wchar_t* langs[] = {L"Deutsch", L"English"};
     g_cb_lang = mk_combo(T(L"Sprache", L"Language"), 270, langs, 2, ID_LANG);
-    g_ck_unknown = mk(L"BUTTON", L"", BS_CHECKBOX | WS_TABSTOP, 40, 308, 18, 24, ID_UNKNOWN, g_font, &g_set_ctl);
+    g_ck_unknown = mk(L"BUTTON", L"", BS_CHECKBOX | WS_TABSTOP, 40, 334, 18, 24, ID_UNKNOWN, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Unbekannte Fassung trotzdem bauen (auf eigenes Risiko)", L"Build an unknown version anyway (at your own risk)"),
-       SS_NOTIFY, 62, 310, 600, 24, ID_UNKNOWN_LABEL, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Deinstallieren", L"Uninstall"), 0, 30, 338, 300, 26, 0, g_font_tile, &g_set_ctl);
+       SS_NOTIFY, 62, 336, 600, 24, ID_UNKNOWN_LABEL, g_font, &g_set_ctl);
+    g_ck_full = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 304, 18, 24, ID_FULL, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Im Vollbild starten", L"Start in fullscreen"), SS_NOTIFY, 62, 306, 300, 24, ID_FULL_LABEL, g_font, &g_set_ctl);
     g_btn_uninst_game = mk(L"BUTTON", T(L"Spiel deinstallieren", L"Uninstall game"), WS_TABSTOP, 40, 370, 220, 30, ID_UNINST_GAME, g_font, &g_set_ctl);
     g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren", L"Uninstall everything"), WS_TABSTOP, 270, 370, 220, 30, ID_UNINST_ALL, g_font, &g_set_ctl);
     g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_SAVE, g_font, &g_set_ctl);
@@ -1958,7 +1968,9 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             SendMessageW(g_ck_xbrz, BM_SETCHECK, SendMessageW(g_ck_xbrz, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
             SendMessageW(g_wnd, WM_COMMAND, MAKEWPARAM(ID_XBRZ, BN_CLICKED), (LPARAM)g_ck_xbrz);
         }
-        else if (id >= ID_SOON_R && id <= ID_SOON_F && HIWORD(wp) == CBN_SELCHANGE)   // "(bald)": bleibt beim Ist-Zustand
+        else if (id == ID_SOON_R && HIWORD(wp) == CBN_SELCHANGE && SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0) == 2)
+            SendMessageW((HWND)lp, CB_SETCURSEL, 1, 0);   // Vulkan (bald): zurück auf Direct3D 11
+        else if (id == ID_SOON_F && HIWORD(wp) == CBN_SELCHANGE)   // "(bald)": bleibt beim Ist-Zustand
             SendMessageW((HWND)lp, CB_SETCURSEL, 0, 0);
         else if (id == ID_UNKNOWN || (id == ID_UNKNOWN_LABEL && HIWORD(wp) == STN_CLICKED)) {   // Bastler-Schalter
             const bool on = g_state[L"unknown_version"] != L"1" && risk_dialog();
@@ -1966,8 +1978,10 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             save_state();
             SendMessageW(g_ck_unknown, BM_SETCHECK, on, 0);
         }
-        else if (id == ID_EXCL_LABEL && HIWORD(wp) == STN_CLICKED)
-            SendMessageW(g_ck_excl, BM_SETCHECK, SendMessageW(g_ck_excl, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
+        else if ((id == ID_EXCL_LABEL || id == ID_FULL_LABEL) && HIWORD(wp) == STN_CLICKED) {   // Text klickbar
+            HWND c = id == ID_EXCL_LABEL ? g_ck_excl : g_ck_full;
+            SendMessageW(c, BM_SETCHECK, SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
+        }
         else if (id == ID_TESTS) show_test_page(true);
         else if (id == ID_TEST_BACK) show_test_page(false);
         else if (id == ID_TEST_RUN) { save_test(); show_test_page(false); SetWindowTextW(g_status, T(L"Testszenario gespeichert.", L"Test scenario saved.")); }

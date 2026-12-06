@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0-alpha.1]
+
+- Grafik über die Grafikkarte (Direct3D 11) ist jetzt Standard: schärferes Bild, weniger Last auf dem Prozessor; Software-Renderer bleibt wählbar und springt ein, wenn Direct3D 11 nicht startet
+- Interne Auflösung wählbar von 1× (480×272) bis 8× (4K), Standard nach Bildschirmhöhe (1080p: 4×)
+- Einstellung "Im Vollbild starten"
 ## [0.3.1-alpha.1]
 
 - Zufällige Abstürze in Songs (ungültiger Speicherzugriff beim Zeichnen) abgefangen: Textur, Bild- und Tiefenpuffer werden vorher geprüft

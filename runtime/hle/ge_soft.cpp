@@ -12,6 +12,7 @@
 
 #include "../src/rt.h"
 #include "ge_soft.h"
+#include "../gpu/gpu.h"
 
 using namespace rt;
 
@@ -357,6 +358,102 @@ private:
     uint64_t gen_ = 0;
 };
 
+// ---- Direct3D 11 (T21): fertige Dreiecke an die GPU
+uint64_t hash_mem(const uint8_t* p, size_t n, uint64_t h) {
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, p + i, 8);
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+
+void gpu_submit(uint8_t* mem, Ctx& c, int type, int count, const std::vector<V>& vs, const std::vector<bool>& ok) {
+    GpuState st = {};
+    st.fb = c.fb;
+    st.zb = c.zb;
+    st.fbw = c.fbw;
+    st.mem = mem;
+    st.clear = c.clear;
+    st.clear_mask = R[0xD3];
+    st.tfunc = (int)(R[0xC9] & 7);
+    st.talpha = (R[0xC9] >> 8) & 1;
+    st.tdouble = (R[0xC9] >> 16) & 1;
+    st.tenv = R[0xCA];
+    st.atest = c.atest;
+    st.afunc = (int)(R[0xDB] & 7);
+    st.aref = (int)((R[0xDB] >> 8) & 255);
+    st.amask = (int)((R[0xDB] >> 16) & 255);
+    st.blend = c.blend;
+    st.blendmode = R[0xDF];
+    st.fixa = R[0xE0];
+    st.fixb = R[0xE1];
+    st.ztest = c.ztest;
+    st.zwrite = c.zwrite;
+    st.zfunc = (int)(R[0xDE] & 7);
+    st.sx1 = c.sx1; st.sy1 = c.sy1; st.sx2 = c.sx2; st.sy2 = c.sy2;
+    // Textur: Schlüssel aus Inhalt und Parametern; dekodiert (RGBA8) nur, wenn sie noch nicht im Cache der GPU liegt
+    std::vector<uint32_t> rgba;
+    if (c.tex_on && c.tex.w <= 1024 && c.tex.h <= 1024) {
+        static const int bits[8] = {16, 16, 16, 32, 4, 8, 16, 32};
+        const uint32_t rows = (uint32_t)((c.tex.h + 7) & ~7), rowb = std::max<uint32_t>(c.tex.bufw * (uint32_t)bits[c.tex.fmt] / 8, 16);
+        uint64_t key = hash_mem(mem + c.tex.addr, (size_t)rows * rowb, 0x5149F00Dull);
+        const uint64_t params[4] = {c.tex.addr, c.tex.bufw | ((uint64_t)c.tex.fmt << 16) | ((uint64_t)c.tex.swz << 20),
+                                    (uint64_t)c.tex.w | ((uint64_t)c.tex.h << 16), c.tex.fmt >= 4 ? (uint64_t)R[0xC5] : 0};
+        key = hash_mem((const uint8_t*)params, sizeof params, key);
+        if (c.tex.fmt >= 4) key = hash_mem(clut, sizeof clut, key);
+        st.tex_on = true;
+        st.tex_key = key;
+        st.tex_w = c.tex.w;
+        st.tex_h = c.tex.h;
+        st.clampu = c.tex.clampu;
+        st.clampv = c.tex.clampv;
+        st.linear = (R[0xC6] >> 8) & 1;   // Vergrößerungsfilter der GE
+        if (!gpu_has_texture(key)) {
+            rgba.resize((size_t)c.tex.w * (size_t)c.tex.h);
+            for (int y = 0; y < c.tex.h; y++)
+                for (int x = 0; x < c.tex.w; x++) {
+                    float o[4];
+                    sample(mem, c.tex, x + 0.5f, y + 0.5f, o);
+                    rgba[(size_t)y * (size_t)c.tex.w + (size_t)x] = col_word(o[0], o[1], o[2], o[3]);
+                }
+        }
+    }
+    // Dreiecksliste bauen (Streifen/Fächer/Sprites auflösen, Vertices hinter der Kamera wie im Software-Renderer weglassen)
+    const bool flat = (R[0x50] & 1) == 0;   // flach: Farbe des letzten Vertex
+    std::vector<GpuVtx> out;
+    out.reserve((size_t)count * 3);
+    auto put = [&](const V& v, const V& col) { out.push_back({v.x, v.y, v.z, v.w, v.u, v.v, col_word(col.r, col.g, col.b, col.a)}); };
+    auto T = [&](int i, int j, int k) {
+        if (!ok[(size_t)i] || !ok[(size_t)j] || !ok[(size_t)k]) return;
+        const V& last = vs[(size_t)k];
+        put(vs[(size_t)i], flat ? last : vs[(size_t)i]);
+        put(vs[(size_t)j], flat ? last : vs[(size_t)j]);
+        put(last, last);
+    };
+    switch (type) {
+    case 3: for (int i = 0; i + 2 < count; i += 3) T(i, i + 1, i + 2); break;
+    case 4: for (int i = 0; i + 2 < count; i++) T(i, i + 1, i + 2); break;
+    case 5: for (int i = 1; i + 1 < count; i++) T(0, i, i + 1); break;
+    case 6:
+        for (int i = 0; i + 1 < count; i += 2) {
+            if (!ok[(size_t)i] || !ok[(size_t)i + 1]) continue;
+            const V& a = vs[(size_t)i];
+            const V& b = vs[(size_t)i + 1];   // Sprite: Ecken a/b, Farbe und Tiefe von b, ohne Perspektive
+            const uint32_t col = col_word(b.r, b.g, b.b, b.a);
+            const GpuVtx q[4] = {{a.x, a.y, b.z, 1, a.u, a.v, col}, {b.x, a.y, b.z, 1, b.u, a.v, col},
+                                 {a.x, b.y, b.z, 1, a.u, b.v, col}, {b.x, b.y, b.z, 1, b.u, b.v, col}};
+            for (int k : {0, 1, 2, 2, 1, 3}) out.push_back(q[k]);
+        }
+        break;
+    default: break;   // Punkte/Linien: nutzt 1st nicht
+    }
+    if (!out.empty()) gpu_draw(st, rgba.empty() ? nullptr : rgba.data(), out.data(), (int)out.size());
+}
+
 template <class F>
 void parallel_bands(int y0, int y1, F&& f) {
     static Pool pool;
@@ -409,6 +506,7 @@ void draw(uint8_t* mem, uint32_t arg) {
     }
     if (isz) iaddr += (uint32_t)(count * isz); else vaddr += (uint32_t)(count * f.size);
     if (!mem_valid(c.fb, c.fbw * 272 * 4) || !mem_valid(c.zb, c.zbw * 272 * 2)) return;   // ganzer Bild- und Tiefenpuffer
+    if (gpu_active()) { gpu_submit(mem, c, type, count, vs, ok); return; }   // D3D11: Dreiecke an die GPU
     // Streifen parallel, jeder Streifen genau ein Thread, Primitiv-Reihenfolge pro Pixel bleibt (Blending, Tiefe)
     float ylo = 1e9f, yhi = -1e9f;
     for (int i = 0; i < count; i++)

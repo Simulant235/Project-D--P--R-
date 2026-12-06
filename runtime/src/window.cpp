@@ -11,6 +11,7 @@
 
 #include "rt.h"
 #include "../hle/audio_out.h"
+#include "../gpu/gpu.h"
 
 namespace rt {
 
@@ -126,12 +127,25 @@ void window_init() {
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // IDC_ARROW
     wc.lpszClassName = L"DivaPspRecomp";
     RegisterClassW(&wc);
-    RECT rc = {0, 0, 480 * g_opt.scale, 272 * g_opt.scale};
+    // Startgröße 480x272 mal scale (mit D3D11 die interne Auflösung), höchstens 90 % des Bildschirms
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int ww = 480 * g_opt.scale, wh = 272 * g_opt.scale;
+    const int maxw = (work.right - work.left) * 9 / 10, maxh = (work.bottom - work.top) * 9 / 10;
+    if (ww > maxw) { ww = maxw; wh = ww * 272 / 480; }
+    if (wh > maxh) { wh = maxh; ww = wh * 480 / 272; }
+    RECT rc = {0, 0, ww, wh};
     const DWORD style = WS_OVERLAPPEDWINDOW;   // frei skalierbar, Bild behält 480:272
     AdjustWindowRect(&rc, style, FALSE);
     g_wnd = CreateWindowW(wc.lpszClassName, L"DIVA PSP Recomp", style | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
                           rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_wnd) psp_log(PSP_LOG_WARN, "WINDOW", "CreateWindow fehlgeschlagen (%lu)", GetLastError());
+    else {
+        // Renderer: d3d11 (Grafikkarte) oder soft (GDI). Startet D3D11 nicht, bleibt der Software-Renderer.
+        if (g_opt.renderer == "d3d11" && !gpu_init(g_wnd, g_opt.scale, false))
+            psp_log(PSP_LOG_WARN, "WINDOW", "Direct3D 11 nicht verfügbar: Software-Renderer");
+        if (g_opt.fullscreen) toggle_fullscreen(g_wnd);
+    }
 }
 
 // --shot <sekunden>: Bild des Framebuffers als generated/shot_<sekunden>.bmp speichern (zum Prüfen ohne Fenster)
@@ -200,6 +214,23 @@ void window_vblank(const uint8_t* mem) {
     const uint32_t base = g_fb_addr & 0x0FFFFFFF;   // ohne Cache-/Spiegelbits
     const uint32_t bpp = g_fb_format == 3 ? 4 : 2;
     if (!mem_valid(base, g_fb_stride * 271 * bpp + 480 * bpp)) return;
+    // D3D11: Hat die GPU in diesen Framebuffer gezeichnet, zeigt die Swapchain ihr Renderziel. Pixel nur für
+    // --shot und Fall B zurücklesen. Sonst wie bisher aus dem VRAM.
+    const uint32_t gpu_fb = 0x04000000u | (base & 0x1FFFF0u);   // Schlüssel wie im Renderer (Adresse aus 0x9C)
+    const bool gpu = g_wnd && gpu_active(), gpu_drawn = gpu && gpu_has_target(gpu_fb);
+    if (gpu_drawn) {
+        gpu_sync_vram(gpu_fb, mem, g_fb_stride);   // von der CPU geschrieben (Video)? Dann ins Renderziel übernehmen
+        char present_bmp[64] = {};
+        if ((shot || g_opt.alpha_tamper) && gpu_readback(gpu_fb, g_pixels.data())) {
+            if (shot) {
+                snprintf(present_bmp, sizeof present_bmp, "generated/present_%03d.bmp", g_opt.shots[next_shot]);
+                save_shot(g_opt.shots[next_shot++]);
+            }
+            if (g_opt.alpha_tamper) alpha_tamper_tick();
+        }
+        gpu_present(gpu_fb, nullptr, present_bmp[0] ? present_bmp : nullptr);
+        return;
+    }
     for (uint32_t y = 0; y < 272; y++) {
         const uint8_t* row = mem + base + y * g_fb_stride * bpp;
         uint32_t* out = &g_pixels[y * 480];
@@ -213,6 +244,7 @@ void window_vblank(const uint8_t* mem) {
     if (shot) save_shot(g_opt.shots[next_shot++]);
     if (g_opt.alpha_tamper) alpha_tamper_tick();
     if (!g_wnd) return;
+    if (gpu) { gpu_present(gpu_fb, g_pixels.data()); return; }
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
     bi.bmiHeader.biWidth = 480;

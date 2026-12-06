@@ -1,4 +1,5 @@
 // Einstieg der Spiel-.exe
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,7 +34,10 @@ static void load_settings(const std::string& path) {
         else if (k == "overlay") g_opt.overlay = on;
         else if (k == "mute") g_opt.mute = on;
         else if (k == "audio_exclusive") g_opt.audio_exclusive = on;
+        else if (k == "fullscreen") g_opt.fullscreen = on;
         else if (k == "lang") g_opt.lang = v;
+        else if (k == "renderer") g_opt.renderer = v;
+        else if (k == "scale") g_opt.scale = std::clamp(atoi(v.c_str()), 1, 8);
     }
 }
 
