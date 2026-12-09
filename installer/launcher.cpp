@@ -358,7 +358,7 @@ void write_default_settings() {
     }
     std::ofstream f(settings_path());
     f << "# DIVA PSP Recomp: Einstellungen (schreibt der Launcher, Seite \"Einstellungen\")\n"
-      << "window = 1\nrenderer = d3d11\ngfx = 1\nscale = " << default_scale() << "\nfps = 30\nxbrz = auto\nlang = " << (g_en ? "en" : "de") << "\n"
+      << "window = 1\nrenderer = d3d11\ngfx = 1\nscale = " << default_scale() << "\nfps = 30\nxbrz = off\nlang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
 }
 
@@ -377,16 +377,7 @@ void load_settings_ui() {
     int fi = 0;
     for (int i = 0; i < 4; i++) if (FPS[i] == fps) fi = i;
     sel(g_cb_fps, fi);
-    // xBRZ: "auto" = an ab 4x (1080p); sonst wie gespeichert
-    const std::wstring x = m[L"xbrz"];
-    g_xbrz_touched = x == L"on" || x == L"off";
-    if (!g_xbrz_touched) xbrz_auto();
-    else {
-        const int lvl = m.count(L"xbrz_scale") ? std::clamp(_wtoi(m[L"xbrz_scale"].c_str()), 2, 4) : xbrz_level_for(SCALES[si]);
-        SendMessageW(g_ck_xbrz, BM_SETCHECK, x == L"on", 0);
-        SendMessageW(g_cb_xbrz_lvl, CB_SETCURSEL, lvl - 2, 0);
-        EnableWindow(g_cb_xbrz_lvl, x == L"on");
-    }
+    SendMessageW(g_ck_xbrz, BM_SETCHECK, m[L"xbrz"] == L"on", 0);   // xBRZ nur von Hand, Stufe folgt der Auflösung
     // Feste Latenz Taste->Bild, 50..500 ms: Runtime verzögert Tasten auf diesen Mittelwert (nie künstlich länger als nötig)
     // leer = Standard (Feld zeigt grau 50)
     const std::wstring lv = m.count(L"latency_ms") ? std::to_wstring(std::clamp(_wtoi(m[L"latency_ms"].c_str()), 50, 500)) : L"";
@@ -415,8 +406,7 @@ void save_settings_ui() {
       << "gfx = 1\n"
       << "scale = " << SCALES[std::max(cur(g_cb_scale), 0)] << "\n"
       << "fps = " << FPS[std::max(cur(g_cb_fps), 0)] << "\n"
-      << "xbrz = " << (g_xbrz_touched ? (ck(g_ck_xbrz) ? "on" : "off") : "auto") << "\n"
-      << "xbrz_scale = " << (std::max((int)SendMessageW(g_cb_xbrz_lvl, CB_GETCURSEL, 0, 0), 0) + 2) << "\n"
+      << "xbrz = " << (ck(g_ck_xbrz) ? "on" : "off") << "\n"
       << "latency = " << (ck(g_ck_latency) ? "on" : "off") << "\n"
       << "audio_exclusive = " << (ck(g_ck_excl) ? "on" : "off") << "\n"
       << "fullscreen = " << (ck(g_ck_full) ? "on" : "off") << "\n"
@@ -1012,6 +1002,7 @@ void about() {
         L"PSP-Systemfunktionen, Rückgabewerte und Grafikformate; die Liste der Funktionskennungen (NIDs); der ATRAC3-Decoder "
         L"in der Form aus PPSSPP. PPSSPP ist auch das Werkzeug, mit dem du die entschlüsselte EBOOT.BIN aus deinem Spiel speicherst.\n"
         L"• FFmpeg (LGPL 2.1 oder neuer): ATRAC3/ATRAC3plus-Decoder für den Ton der Videos (third_party/at3_standalone).\n"
+        L"• xBRZ von Zenju (GPL 3): Hochskalierung der Texturen (third_party/xbrz, Fassung aus PPSSPP).\n"
         L"• SDL3 (Sam Lantinga und Mitwirkende, zlib-Lizenz): Controller (PlayStation, Xbox, Switch und viele mehr).\n"
         L"• llvm-mingw (Martin Storsjö) mit LLVM/Clang (Apache 2.0 mit LLVM-Ausnahme) und mingw-w64: der Compiler, der das Spiel "
         L"auf deinem PC baut.\n"
@@ -1032,6 +1023,7 @@ void about() {
         L"functions, return values and graphics formats; the list of function IDs (NIDs); the ATRAC3 decoder in the form used by "
         L"PPSSPP. PPSSPP is also the tool you use to save the decrypted EBOOT.BIN from your game.\n"
         L"• FFmpeg (LGPL 2.1 or later): ATRAC3/ATRAC3plus decoder for the sound of the videos (third_party/at3_standalone).\n"
+        L"• xBRZ by Zenju (GPL 3): texture upscaling (third_party/xbrz, version from PPSSPP).\n"
         L"• SDL3 (Sam Lantinga and contributors, zlib license): controllers (PlayStation, Xbox, Switch and many more).\n"
         L"• llvm-mingw (Martin Storsjö) with LLVM/Clang (Apache 2.0 with LLVM exception) and mingw-w64: the compiler that builds "
         L"the game on your PC.\n"
@@ -1798,8 +1790,8 @@ void build_ui() {
     g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 142, scales, 6, ID_SOON_S);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
     SendMessageW(mk_combo(T(L"Bilder pro Sekunde (bald)", L"Frames per second (soon)"), 174, fps_names, 4, ID_SOON_F), CB_SETCURSEL, 0, 0);
-    mk(L"BUTTON", L"", BS_CHECKBOX | WS_DISABLED, 40, 210, 18, 24, 0, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Texturfilter xBRZ (bald)", L"Texture filter xBRZ (soon)"), 0, 62, 212, 186, 24, 0, g_font, &g_set_ctl);
+    g_ck_xbrz = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 210, 18, 24, ID_XBRZ, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 212, 186, 24, ID_XBRZ_LABEL, g_font, &g_set_ctl);
     g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 210, 18, 24, ID_EXCL, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 417, 212, 310, 24,
        ID_EXCL_LABEL, g_font, &g_set_ctl);
@@ -1932,11 +1924,6 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         } else if (id == ID_SETTINGS) show_page(true);
         else if (id == ID_BACK) show_page(false);
         else if (id == ID_SAVE) { save_settings_ui(); show_page(false); SetWindowTextW(g_status, T(L"Einstellungen gespeichert.", L"Settings saved.")); }
-        else if (id == ID_XBRZ) {
-            g_xbrz_touched = true;
-            EnableWindow(g_cb_xbrz_lvl, SendMessageW(g_ck_xbrz, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        } else if (id == ID_XBRZ_LVL && HIWORD(wp) == CBN_SELCHANGE) g_xbrz_touched = true;
-        else if (id == ID_SCALE && HIWORD(wp) == CBN_SELCHANGE && !g_xbrz_touched) xbrz_auto();   // xBRZ folgt Auflösung
         else if (id == ID_LANG && HIWORD(wp) == CBN_SELCHANGE) {   // Sprache sofort, Seite neu aufbauen
             const bool en = SendMessageW(g_cb_lang, CB_GETCURSEL, 0, 0) == 1;
             if (en != g_en) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0-alpha.1]
+
+- Texturfilter xBRZ (Häkchen in den Einstellungen, nur mit Direct3D 11): glättet die Kanten der Original-Texturen, Stufe folgt der Auflösung (bis 3×: 2×, 4×: 3×, ab 6×: 4×)
+- xBRZ von Zenju (GPL 3) in den Credits
 ## [0.4.0-alpha.1]
 
 - Grafik über die Grafikkarte (Direct3D 11) ist jetzt Standard: schärferes Bild, weniger Last auf dem Prozessor; Software-Renderer bleibt wählbar und springt ein, wenn Direct3D 11 nicht startet

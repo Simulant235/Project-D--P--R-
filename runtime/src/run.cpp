@@ -37,6 +37,7 @@ static void load_settings(const std::string& path) {
         else if (k == "fullscreen") g_opt.fullscreen = on;
         else if (k == "lang") g_opt.lang = v;
         else if (k == "renderer") g_opt.renderer = v;
+        else if (k == "xbrz") g_opt.xbrz = v;
         else if (k == "scale") g_opt.scale = std::clamp(atoi(v.c_str()), 1, 8);
     }
 }

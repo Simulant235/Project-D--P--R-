@@ -10,13 +10,17 @@
 #include <dxgi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "../src/rt.h"
+#include "xbrz.h"
 
 namespace rt {
 
@@ -438,6 +442,33 @@ bool gpu_init(HWND wnd, int scale, bool warp) {
 
 bool gpu_active() { return g_ok; }
 
+// xBRZ (T72): nur mit xbrz=on (Häkchen), Stufe nach interner Auflösung
+static int xbrz_factor() {
+    static const int f = [] {
+        const bool on = g_opt.xbrz == "on";   // nur von Hand, nie automatisch
+        const int x = !on ? 0 : S >= 6 ? 4 : S >= 4 ? 3 : 2;
+        psp_log(PSP_LOG_INFO, "GPU", x ? "xBRZ an: Texturen %dx" : "xBRZ aus", x);
+        return x;
+    }();
+    return f;
+}
+
+// RGBA (Bytes) -> xBRZ (ARGB als uint32) -> RGBA, in Streifen auf alle Kerne verteilt
+static std::vector<uint32_t> xbrz_upscale(const uint32_t* rgba, int w, int h, int f) {
+    auto swap_rb = [](uint32_t c) { return (c & 0xFF00FF00u) | ((c & 0xFF) << 16) | ((c >> 16) & 0xFF); };
+    std::vector<uint32_t> src((size_t)w * h), dst((size_t)w * h * f * f);
+    for (size_t i = 0; i < src.size(); i++) src[i] = swap_rb(rgba[i]);
+    const int parts = std::clamp((int)std::thread::hardware_concurrency(), 1, std::max(1, h / 16));
+    std::vector<std::thread> th;
+    for (int p = 0; p < parts; p++)
+        th.emplace_back([&, p] { xbrz::scale(f, src.data(), dst.data(), w, h, xbrz::ColorFormat::ARGB, {}, h * p / parts, h * (p + 1) / parts); });
+    for (auto& t : th) t.join();
+    for (auto& c : dst) c = swap_rb(c);
+    return dst;
+}
+
+size_t gpu_texture_count() { return g_textures.size(); }
+
 bool gpu_has_texture(uint64_t key) {
     std::lock_guard<std::mutex> lk(g_mx);
     return g_textures.count(key) != 0;
@@ -452,6 +483,7 @@ void gpu_draw(const GpuState& st, const uint32_t* rgba, const GpuVtx* v, int n) 
     if (!rt.rtv || !zb.dsv) return;
     sync_vram(rt, st.fb, st.mem, st.fbw);   // vor dem ersten Zeichnen im Bild: hat die CPU (Video) hineingeschrieben?
     if (g_dirty) set_pipeline();
+    ctx->RSSetState(rs_ge);
     if (g_cur_rtv != rt.rtv) {
         ctx->OMSetRenderTargets(1, &rt.rtv, zb.dsv);
         g_cur_rtv = rt.rtv;
@@ -467,10 +499,14 @@ void gpu_draw(const GpuState& st, const uint32_t* rgba, const GpuVtx* v, int n) 
         auto it = g_textures.find(st.tex_key);
         if (it == g_textures.end() && rgba) {
             TexEntry e;
+            const int f = xbrz_factor();
+            std::vector<uint32_t> big;
+            if (f) big = xbrz_upscale(rgba, st.tex_w, st.tex_h, f);
+            const int tw = f ? st.tex_w * f : st.tex_w, th = f ? st.tex_h * f : st.tex_h;
             D3D11_TEXTURE2D_DESC d = {};
-            d.Width = (UINT)st.tex_w; d.Height = (UINT)st.tex_h; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.Width = (UINT)tw; d.Height = (UINT)th; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_IMMUTABLE; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            const D3D11_SUBRESOURCE_DATA init = {rgba, (UINT)st.tex_w * 4, 0};
+            const D3D11_SUBRESOURCE_DATA init = {f ? (const void*)big.data() : (const void*)rgba, (UINT)tw * 4, 0};
             if (SUCCEEDED(dev->CreateTexture2D(&d, &init, &e.tex))) dev->CreateShaderResourceView(e.tex, nullptr, &e.srv);
             it = g_textures.emplace(st.tex_key, e).first;
         }
