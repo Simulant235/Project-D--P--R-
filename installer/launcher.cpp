@@ -1789,7 +1789,7 @@ void build_ui() {
                                L"8×  3840×2176 (4K)"};
     g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 142, scales, 6, ID_SOON_S);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
-    SendMessageW(mk_combo(T(L"Bilder pro Sekunde (bald)", L"Frames per second (soon)"), 174, fps_names, 4, ID_SOON_F), CB_SETCURSEL, 0, 0);
+    g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 174, fps_names, 4, ID_SOON_F);
     g_ck_xbrz = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 210, 18, 24, ID_XBRZ, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 212, 186, 24, ID_XBRZ_LABEL, g_font, &g_set_ctl);
     g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 210, 18, 24, ID_EXCL, g_font, &g_set_ctl);
@@ -1957,8 +1957,6 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         }
         else if (id == ID_SOON_R && HIWORD(wp) == CBN_SELCHANGE && SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0) == 2)
             SendMessageW((HWND)lp, CB_SETCURSEL, 1, 0);   // Vulkan (bald): zurück auf Direct3D 11
-        else if (id == ID_SOON_F && HIWORD(wp) == CBN_SELCHANGE)   // "(bald)": bleibt beim Ist-Zustand
-            SendMessageW((HWND)lp, CB_SETCURSEL, 0, 0);
         else if (id == ID_UNKNOWN || (id == ID_UNKNOWN_LABEL && HIWORD(wp) == STN_CLICKED)) {   // Bastler-Schalter
             const bool on = g_state[L"unknown_version"] != L"1" && risk_dialog();
             if (on) g_state[L"unknown_version"] = L"1"; else g_state.erase(L"unknown_version");

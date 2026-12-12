@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.6.0-alpha.1]
+
+- Bilder pro Sekunde wählbar: 30 (Original), 60, 120 und 240 (Einstellungen). Bei 120 und 240 braucht es einen schnellen Prozessor.
 ## [0.5.0-alpha.1]
 
 - Texturfilter xBRZ (Häkchen in den Einstellungen, nur mit Direct3D 11): glättet die Kanten der Original-Texturen, Stufe folgt der Auflösung (bis 3×: 2×, 4×: 3×, ab 6×: 4×)

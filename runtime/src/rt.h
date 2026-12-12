@@ -22,6 +22,7 @@ struct Options {
     std::string iso, eboot, log_path, save_dir, ipc;
     PspLogLevel log_level = PSP_LOG_INFO;
     int scale = 1;
+    int fps = 30;                   // settings.ini fps: 30 (Original), 60, 120, 240 (VBlank entsprechend öfter)
     bool window = false;
     bool audio_exclusive = false;   // settings.ini audio_exclusive: WASAPI exklusiv, andere Programme stumm
     bool fullscreen = false;        // settings.ini fullscreen: im Vollbild starten

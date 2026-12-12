@@ -14,7 +14,14 @@ namespace rt {
 
 namespace {
 
-const uint64_t VBLANK_PERIOD_US = 16683;          // 59,94 Hz
+// VBlank 59,94 Hz; mit fps=60/120/240 entsprechend öfter. Die Spielzeit läuft nach der Uhr.
+static uint64_t vblank_period() {
+    static const uint64_t p = [] {
+        const int f = g_opt.fps >= 240 ? 240 : g_opt.fps >= 120 ? 120 : g_opt.fps >= 60 ? 60 : 30;
+        return 16683ull * 30 / f;
+    }();
+    return p;
+}
 const int32_t SAFEPOINT_BUDGET = 20000;
 const uint32_t SCE_KERNEL_ERROR_NO_MEMORY = 0x80020190u;
 const uint32_t SCE_KERNEL_ERROR_UNKNOWN_THID = 0x80020198u;
@@ -29,7 +36,7 @@ uint64_t g_seq = 1;
 int g_next_id = 0x100;
 uint32_t g_gp = 0;
 LARGE_INTEGER g_freq, g_start;
-uint64_t g_next_vblank = VBLANK_PERIOD_US;
+uint64_t g_next_vblank = 16683;
 uint32_t g_vblank_count = 0;
 int g_intr_disabled = 0;
 bool g_exit_requested = false;
@@ -70,8 +77,8 @@ void process_time(uint64_t now) {
     while (now >= g_next_vblank) {
         g_vblank_count++;
         g_vblank_intr_pending = true;
-        g_next_vblank += VBLANK_PERIOD_US;
-        if (now > g_next_vblank + 10 * VBLANK_PERIOD_US) g_next_vblank = now + VBLANK_PERIOD_US;   // nach langer Pause nicht nachholen
+        g_next_vblank += vblank_period();
+        if (now > g_next_vblank + 10 * vblank_period()) g_next_vblank = now + vblank_period();   // nach langer Pause nicht nachholen
         for (const auto& th : g_threads)
             if (th->state == ThreadState::Waiting && th->wait == WaitType::Vblank) {
                 th->wait_result = 0;
