@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.6.1-alpha.1]
+
+- Alpha-Testzeit entfernt: kein Ablaufdatum mehr, „Spielen“ wird nicht mehr gesperrt.
 ## [0.6.0-alpha.1]
 
 - Bilder pro Sekunde wählbar: 30 (Original), 60, 120 und 240 (Einstellungen). Bei 120 und 240 braucht es einen schnellen Prozessor.
