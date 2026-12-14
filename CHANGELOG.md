@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-alpha.1]
+
+- Cheats: F1 im Spiel öffnet das Menü, z.B. „Lebensbalken sinkt nicht“; eigene Codes in cheats\1st.ini
+- Breitbild 16:9, 21:9, 32:9 (Direct3D 11)
+- Wireframe-Anzeige (Direct3D 11)
+- Maus im Spiel (links Kreis, rechts Kreuz, Rad hoch/runter), in den Einstellungen einschaltbar
+- Tastenbelegung für Tastatur und Controller im Launcher
 ## [0.6.1-alpha.1]
 
 - Alpha-Testzeit entfernt: kein Ablaufdatum mehr, „Spielen“ wird nicht mehr gesperrt.

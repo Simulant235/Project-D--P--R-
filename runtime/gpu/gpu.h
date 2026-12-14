@@ -31,6 +31,7 @@ struct GpuState {   // GE-Zustand eines Zeichenbefehls
     uint32_t fbw;                       // Zeilenabstand des Framebuffers in Pixeln
     const uint8_t* mem;                 // PSP-Speicher (VRAM-Inhalt prüfen, siehe oben)
     bool clear;                         // Löschmodus (0xD3)
+    bool flat;                          // 2D: Through-Modus oder Sprites (Menüs, Schrift, Noten)
     uint32_t clear_mask;                // 0x100 Farbe, 0x200 Alpha, 0x400 Tiefe
     bool tex_on;
     uint64_t tex_key;                   // Inhalt + Parameter der Textur (Cache-Schlüssel)

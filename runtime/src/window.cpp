@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <xinput.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <thread>
@@ -16,9 +17,14 @@
 namespace rt {
 
 void overlay_draw(HDC dc);   // overlay.cpp
+void cheats_draw(HDC dc, int cw, int ch);     // cheats.cpp
 
 namespace {
 HWND g_wnd = nullptr;
+// Maus: gehaltene Tasten aus Klicks, ausstehende Radschritte (+ = hoch, − = runter)
+std::atomic<uint32_t> g_mouse_bits{0};
+std::atomic<int> g_wheel_steps{0};
+int g_wheel_acc = 0;   // nur im Fenster-Thread
 
 // --input-log: je Aktionstaste Zeit bis das Spiel sie liest, bis zum nächsten Bild und bis zum Treffer-Ton (+ Tonpuffer).
 // Echte Uhr, Tastatur mit 1 kHz, Controller erst beim Spiel-Lesen.
@@ -88,6 +94,29 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_KEYDOWN && wp == VK_F3) { overlay_toggle(); return 0; }   // Leistungsanzeige
     if (msg == WM_KEYDOWN && wp == VK_F4) { overlay_save(); return 0; }     // letzte 15 s der Leistungsanzeige speichern
+    if (msg == WM_KEYDOWN && cheats_key((unsigned)wp)) return 0;   // F1: Cheat-Menü
+    // Maus (mouse=on): links = Kreis, rechts = Kreuz, Rad = Steuerkreuz hoch/runter (je Raste ein Druck). Der Klick, der
+    // das Fenster nur nach vorne holt, zählt nicht (MA_ACTIVATEANDEAT).
+    if (g_opt.mouse) {
+        if (msg == WM_MOUSEACTIVATE) return GetForegroundWindow() == w ? MA_ACTIVATE : MA_ACTIVATEANDEAT;
+        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+            g_mouse_bits |= msg == WM_LBUTTONDOWN ? 0x2000u : 0x4000u;
+            SetCapture(w);
+            return 0;
+        }
+        if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) {
+            g_mouse_bits &= msg == WM_LBUTTONUP ? ~0x2000u : ~0x4000u;
+            if (!g_mouse_bits) ReleaseCapture();
+            return 0;
+        }
+        if (msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS) g_mouse_bits = 0;
+        if (msg == WM_MOUSEWHEEL) {
+            g_wheel_acc += GET_WHEEL_DELTA_WPARAM(wp);
+            while (g_wheel_acc >= WHEEL_DELTA) { g_wheel_acc -= WHEEL_DELTA; g_wheel_steps = std::clamp(g_wheel_steps + 1, -8, 8); }
+            while (g_wheel_acc <= -WHEEL_DELTA) { g_wheel_acc += WHEEL_DELTA; g_wheel_steps = std::clamp(g_wheel_steps - 1, -8, 8); }
+            return 0;
+        }
+    }
     if (msg == WM_ERASEBKGND) return 1;   // Ränder malt window_vblank
     if (msg == WM_CLOSE) {
         request_exit(0);
@@ -200,6 +229,7 @@ static void alpha_tamper_tick() {
 
 // pro VBlank aus dem Scheduler: Nachrichten, Framebuffer zeigen
 void window_vblank(const uint8_t* mem) {
+    cheats_tick(const_cast<uint8_t*>(mem));     // Cheats (F1)
     if (g_in.open && !g_in.shown) g_in.shown = wall_us();
     if (g_in.open && wall_us() > g_in.game + 400000) in_close("Treffer: noch nicht erkennbar");
     static size_t next_shot = 0;
@@ -267,46 +297,64 @@ void window_vblank(const uint8_t* mem) {
     for (const RECT& r : bars)
         if (r.right > r.left && r.bottom > r.top) FillRect(dc, &r, black);
     overlay_draw(dc);
+    cheats_draw(dc, cw, ch);
     ReleaseDC(g_wnd, dc);
 }
 
 // sceCtrl-Tasten: Controller, Tastatur (nur im Vordergrund), --press <s>:<taste> (0,25 s ab Sekunde s).
-// Pfeile = Steuerkreuz, Enter = START, Leertaste = SELECT,
-// W/I = Dreieck, D/L = Kreis, S/K = Kreuz, A/J = Quadrat, Q = L, E = R.
+// Standardbelegung: Pfeile = Steuerkreuz, Enter = START, Leertaste = SELECT,
+// W/I = Dreieck, D/L = Kreis, S/K = Kreuz, A/J = Quadrat, Q = L, E = R. Eigene Belegung aus settings.ini (key_*, pad_*).
 uint32_t ctrl_buttons() {
     uint32_t b = 0;
     if (g_wnd && GetForegroundWindow() == g_wnd) {
-        static const struct { int vk; uint32_t bit; } map[] = {
-            {VK_RETURN, 0x8}, {VK_SPACE, 0x1}, {VK_UP, 0x10}, {VK_RIGHT, 0x20}, {VK_DOWN, 0x40}, {VK_LEFT, 0x80},
-            {'Q', 0x100}, {'E', 0x200}, {'W', 0x1000}, {'D', 0x2000}, {'S', 0x4000}, {'A', 0x8000},
-            {'I', 0x1000}, {'L', 0x2000}, {'K', 0x4000}, {'J', 0x8000}};
-        for (const auto& m : map)
-            if (GetAsyncKeyState(m.vk) & 0x8000) b |= m.bit;
+        for (int i = 0; i < 12; i++)   // Belegung aus settings.ini, Standard siehe rt.h
+            for (int vk : g_opt.key_vk[i])
+                if (vk && (GetAsyncKeyState(vk) & 0x8000)) b |= BUTTON_BITS[i];
     }
+    uint32_t pad = 0;   // Controller in Standardbelegung (Bit = Tastenposition), danach umbelegt
 #ifdef DIVA_HAVE_SDL3
-    b |= pad_sdl_buttons();   // alle Controller über SDL3 (pad_sdl.cpp)
+    pad |= pad_sdl_buttons();   // alle Controller über SDL3 (pad_sdl.cpp)
 #else
-    b |= pad_ps_buttons();   // PlayStation-Controller (pad_ps.cpp)
+    pad |= pad_ps_buttons();   // PlayStation-Controller (pad_ps.cpp)
     // Xbox-Controller (XInput, erster Controller), Belegung nach Position: A (unten) = Kreuz, B (rechts) = Kreis,
     // X (links) = Quadrat, Y (oben) = Dreieck, Start = START, Back = SELECT, LB/RB = L/R, Steuerkreuz und linker Stick
     XINPUT_STATE xs = {};
     if (XInputGetState(0, &xs) == ERROR_SUCCESS) {
-        static const struct { WORD x; uint32_t bit; } pad[] = {
+        static const struct { WORD x; uint32_t bit; } xmap[] = {
             {XINPUT_GAMEPAD_A, 0x4000}, {XINPUT_GAMEPAD_B, 0x2000}, {XINPUT_GAMEPAD_X, 0x8000}, {XINPUT_GAMEPAD_Y, 0x1000},
             {XINPUT_GAMEPAD_START, 0x8}, {XINPUT_GAMEPAD_BACK, 0x1}, {XINPUT_GAMEPAD_DPAD_UP, 0x10},
             {XINPUT_GAMEPAD_DPAD_RIGHT, 0x20}, {XINPUT_GAMEPAD_DPAD_DOWN, 0x40}, {XINPUT_GAMEPAD_DPAD_LEFT, 0x80},
             {XINPUT_GAMEPAD_LEFT_SHOULDER, 0x100}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, 0x200}};
-        for (const auto& m : pad)
-            if (xs.Gamepad.wButtons & m.x) b |= m.bit;
-        if (xs.Gamepad.sThumbLY > 16000) b |= 0x10;
-        if (xs.Gamepad.sThumbLY < -16000) b |= 0x40;
-        if (xs.Gamepad.sThumbLX > 16000) b |= 0x20;
-        if (xs.Gamepad.sThumbLX < -16000) b |= 0x80;
+        for (const auto& m : xmap)
+            if (xs.Gamepad.wButtons & m.x) pad |= m.bit;
+        if (xs.Gamepad.sThumbLY > 16000) pad |= 0x10;
+        if (xs.Gamepad.sThumbLY < -16000) pad |= 0x40;
+        if (xs.Gamepad.sThumbLX > 16000) pad |= 0x20;
+        if (xs.Gamepad.sThumbLX < -16000) pad |= 0x80;
     }
 #endif
+    for (int i = 0; i < 12; i++)   // Controller umbelegen: Position pad_src[i] löst PSP-Knopf i aus
+        if (pad & g_opt.pad_src[i]) b |= BUTTON_BITS[i];
+    b |= g_mouse_bits.load();
+    {   // Mausrad: je Raste ein kurzer Druck (100 ms gedrückt, 60 ms Pause), damit das Spiel jeden Schritt einzeln sieht
+        static uint64_t pulse_end = 0, gap_end = 0;
+        static uint32_t pulse_bit = 0;
+        const uint64_t w = wall_us();
+        if (pulse_bit && w >= pulse_end) { pulse_bit = 0; gap_end = w + 60000; }
+        if (!pulse_bit && w >= gap_end) {
+            int s = g_wheel_steps.load();
+            if (s != 0 && g_wheel_steps.compare_exchange_strong(s, s > 0 ? s - 1 : s + 1)) {
+                pulse_bit = s > 0 ? 0x10u : 0x40u;   // Rad nach vorne/oben = hoch, nach hinten/unten = runter
+                pulse_end = w + 100000;
+            }
+        }
+        b |= pulse_bit;
+    }
     const uint64_t now = time_us();
     for (const auto& p : g_opt.presses)
         if (now >= p.first && now < p.first + 250000) b |= p.second;
+    cheats_note_buttons(b);
+    if (cheats_menu_open()) return 0;   // Cheat-Menü offen: Spiel bekommt keine Tasten
     if (g_wnd) {   // neu gedrückte Aktionstaste: Latenzmessung beginnen (Overlay, --input-log)
         static uint32_t last = 0;
         static uint64_t rel_seen[4] = {};   // letzte Abfrage, bei der das Spiel die Taste losgelassen sah

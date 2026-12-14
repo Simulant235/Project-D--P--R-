@@ -82,6 +82,8 @@ size_t elf_length(const std::vector<uint8_t>& d) {
 
 } // namespace
 
+std::vector<std::pair<uint32_t, uint32_t>> g_code_ranges;
+
 void load_game() {
     const PspModuleDesc* mod = g_psp_modules[0];
     if (!mod || mod->interface_version != PSP_INTERFACE_VERSION)
@@ -109,6 +111,15 @@ void load_game() {
         memset(g_mem + vaddr + filesz, 0, memsz - filesz);
         image_end = std::max(image_end, vaddr + memsz);
         psp_log(PSP_LOG_INFO, "BOOT", "segment 0x%08X file=0x%X mem=0x%X", vaddr, filesz, memsz);
+    }
+    {   // ausführbare Abschnitte (SHF_EXECINSTR) merken: Cheats dürfen dort nicht schreiben
+        const uint32_t shoff = r32(file, 32), shnum = r16(file, 48);
+        for (uint32_t si = 0; si < shnum && (size_t)shoff + (si + 1) * 40 <= file.size(); si++) {
+            const size_t sh = shoff + si * 40;
+            if (!(r32(file, sh + 8) & 4) || !r32(file, sh + 12)) continue;
+            g_code_ranges.push_back({r32(file, sh + 12), r32(file, sh + 12) + r32(file, sh + 20)});
+            psp_log(PSP_LOG_DEBUG, "BOOT", "Code 0x%08X-0x%08X", g_code_ranges.back().first, g_code_ranges.back().second);
+        }
     }
     mem_set_user_range(image_end, PSP_USER_RAM_ADDR + g_opt.user_ram_size);
 

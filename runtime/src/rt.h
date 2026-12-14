@@ -18,8 +18,22 @@ enum {
     EXIT_FATAL = 74, EXIT_CXX = 75
 };
 
+// Tastenbelegung: Reihenfolge der PSP-Knöpfe in settings.ini (key_<name>, pad_<name>) und im Launcher
+inline constexpr const char* BUTTON_NAMES[12] = {"up", "right", "down", "left", "circle", "cross", "square", "triangle",
+                                                 "start", "select", "l", "r"};
+inline constexpr uint32_t BUTTON_BITS[12] = {0x10, 0x20, 0x40, 0x80, 0x2000, 0x4000, 0x8000, 0x1000, 0x8, 0x1, 0x100, 0x200};
+// Controller-Tasten nach Position; Wert = Bit, das der Controller-Code für diese Position liefert (Standardbelegung)
+inline constexpr const char* PAD_NAMES[12] = {"up", "right", "down", "left", "east", "south", "west", "north",
+                                              "start", "back", "lb", "rb"};
+
 struct Options {
     std::string iso, eboot, log_path, save_dir, ipc;
+    std::string game = "1st";       // Spiel (Cheat-Dateien <Datenordner>/cheats/<spiel>.ini); die Alpha baut nur 1st
+    // settings.ini key_<knopf> = <VK> [<VK>]: zwei Tastatur-Tasten je PSP-Knopf (0 = keine); pad_<knopf> = <position>.
+    // Fehlt ein Schlüssel, gilt die bisherige Belegung (Pfeile, D/L, S/K, A/J, W/I, Enter, Leertaste, Q, E).
+    int key_vk[12][2] = {{0x26, 0}, {0x27, 0}, {0x28, 0}, {0x25, 0}, {'D', 'L'}, {'S', 'K'}, {'A', 'J'}, {'W', 'I'},
+                         {0x0D, 0}, {0x20, 0}, {'Q', 0}, {'E', 0}};
+    uint32_t pad_src[12] = {0x10, 0x20, 0x40, 0x80, 0x2000, 0x4000, 0x8000, 0x1000, 0x8, 0x1, 0x100, 0x200};
     PspLogLevel log_level = PSP_LOG_INFO;
     int scale = 1;
     int fps = 30;                   // settings.ini fps: 30 (Original), 60, 120, 240 (VBlank entsprechend öfter)
@@ -28,6 +42,9 @@ struct Options {
     bool fullscreen = false;        // settings.ini fullscreen: im Vollbild starten
     std::string renderer = "soft";  // settings.ini renderer: soft (GDI) oder d3d11 (Grafikkarte)
     std::string xbrz = "off";       // settings.ini xbrz=on: Texturen mit xBRZ hochskalieren (nur D3D11)
+    float widescreen = 0;     // settings.ini widescreen=16:9|21:9|32:9 (nur D3D11): Seitenverhältnis, 0 = Original 480x272
+    bool wireframe = false;   // settings.ini wireframe=on (Fun-Modus, nur D3D11): 3D-Flächen nur als Linien
+    bool mouse = false;       // settings.ini mouse=on: links Kreis, rechts Kreuz, Rad hoch/runter
     bool mute = false;        // --mute: kein Ton
     bool overlay = false;     // --overlay: Leistungsanzeige gleich beim Start an (sonst F3)
     std::string settings_path;       // --settings <datei>
@@ -151,5 +168,12 @@ extern Iso g_iso;
 std::string sha1_hex(const uint8_t* data, size_t size);
 void load_game();                                       // EBOOT in den Speicher laden, prüfen, Hauptthread anlegen
 int run(int argc, char** argv);                         // main() der Spiel-.exe
+extern std::vector<std::pair<uint32_t, uint32_t>> g_code_ranges;   // ausführbare Abschnitte des Spiels (loader.cpp)
+
+// ---------------------------------------------------------------- Cheats (cheats.cpp)
+void cheats_tick(uint8_t* mem);          // eingeschaltete CWCheat-Codes anwenden (VBlank)
+bool cheats_key(unsigned vk);           // F1-Menü: Taste verarbeiten, true = verbraucht
+bool cheats_menu_open();
+void cheats_note_buttons(uint32_t b);   // Tasten für Joker-Codes
 
 } // namespace rt

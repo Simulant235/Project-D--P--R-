@@ -378,6 +378,7 @@ void gpu_submit(uint8_t* mem, Ctx& c, int type, int count, const std::vector<V>&
     st.fbw = c.fbw;
     st.mem = mem;
     st.clear = c.clear;
+    st.flat = ((R[0x12] >> 23) & 1) || type == 6;   // Through-Bit im Vertex-Typ, 6 = Sprites
     st.clear_mask = R[0xD3];
     st.tfunc = (int)(R[0xC9] & 7);
     st.talpha = (R[0xC9] >> 8) & 1;

@@ -25,6 +25,7 @@
 namespace rt {
 
 void overlay_draw(HDC dc);   // overlay.cpp (Leistungsanzeige F3), zeichnet per GDI auf den Backbuffer
+void cheats_draw(HDC dc, int cw, int ch);    // cheats.cpp
 
 namespace {
 
@@ -33,6 +34,11 @@ template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 std::mutex g_mx;   // Immediate Context: Grafik-Thread (Zeichnen) und Spiel-Thread (Anzeige) wechseln sich ab
 bool g_ok = false;
 int S = 1, W = 480, H = 272;   // Skalierung, Größe der Renderziele
+// Breitbild: Renderziele sind WV PSP-Pixel breit (480 = aus). 3D wird um (WV-480)/2 nach rechts geschoben und der
+// Scissor über die volle Breite geöffnet: links und rechts wird mehr von der Szene sichtbar, ohne Verzerren. 2D-Bilder
+// bleiben in der Mitte; was am linken oder rechten Rand klebt (HUD), bleibt an diesem Rand. Löschen geht über die volle Breite.
+int WV = 480;
+float WX = 0;   // (WV - 480) / 2: Versatz der Mitte
 HWND g_hwnd = nullptr;
 
 ID3D11Device* dev;
@@ -46,7 +52,7 @@ ID3D11InputLayout* layout;
 ID3D11Buffer *vb, *cb;
 UINT vb_pos;
 const UINT VB_SIZE = 8u << 20;
-ID3D11RasterizerState *rs_ge, *rs_blit;
+ID3D11RasterizerState *rs_ge, *rs_blit, *rs_wire;
 ID3D11SamplerState* samplers[8];   // Bit 0 linear, Bit 1 clamp u, Bit 2 clamp v
 ID3D11SamplerState* samp_blit;
 ID3D11BlendState* blend_none;
@@ -75,7 +81,7 @@ ID3D11Texture2D* g_up_tex;                 // VRAM-Inhalt (RGBA, von der CPU ges
 ID3D11ShaderResourceView* g_up_srv;
 
 struct CB {
-    float screen[4];   // 2/480, 2/272
+    float screen[4];   // 2/WV, 2/272, x-Versatz in PSP-Pixeln, -
     float texsize[4];  // 1/w, 1/h, Textur an, -
     float tenv[4];     // Umgebungsfarbe 0..1
     int32_t tf[4];     // Texturfunktion, Alpha aus Textur, Farbverdopplung, Löschmodus
@@ -91,7 +97,7 @@ struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float4 c : COLOR0; };
 VO vs_ge(VI i) {
     VO o;
     float cw = 1.0 / i.p.w;   // Clip-w zurück: GPU interpoliert perspektivisch korrekt wie der Software-Renderer
-    o.p = float4((i.p.x * screen.x - 1.0) * cw, (1.0 - i.p.y * screen.y) * cw, (i.p.z / 65535.0) * cw, cw);
+    o.p = float4(((i.p.x + screen.z) * screen.x - 1.0) * cw, (1.0 - i.p.y * screen.y) * cw, (i.p.z / 65535.0) * cw, cw);
     o.uv = i.uv;
     o.c = i.c;
     return o;
@@ -289,7 +295,7 @@ void sync_vram(Target& t, uint32_t fb, const uint8_t* mem, uint32_t stride) {
     t.vram_hash = h;
     if (first) return;   // neues Renderziel: VRAM ist der alte Stand, nicht vom Spiel neu geschrieben
     ctx->UpdateSubresource(g_up_tex, 0, nullptr, src, stride * 4, 0);   // Zeilenabstand des Framebuffers, 480 Pixel breit
-    const D3D11_VIEWPORT vp = {0, 0, (float)W, (float)H, 0, 1};
+    const D3D11_VIEWPORT vp = {WX * S, 0, 480.f * S, (float)H, 0, 1};   // Breitbild: Videobild in der Mitte
     ctx->OMSetRenderTargets(1, &t.rtv, nullptr);
     ctx->RSSetViewports(1, &vp);
     ctx->RSSetState(rs_blit);
@@ -333,8 +339,11 @@ void fail(const char* what, HRESULT hr) {
 bool gpu_init(HWND wnd, int scale, bool warp) {
     std::lock_guard<std::mutex> lk(g_mx);
     S = std::clamp(scale, 1, 8);
-    W = 480 * S;
+    WV = g_opt.widescreen > 0 ? std::max(480, ((int)(272.f * g_opt.widescreen + 0.5f) + 1) & ~1) : 480;
+    WX = (WV - 480) / 2.f;
+    W = WV * S;
     H = 272 * S;
+    if (WV > 480) psp_log(PSP_LOG_INFO, "GPU", "Breitbild: %dx272 (Seitenverhältnis %.2f)", WV, g_opt.widescreen);
     g_hwnd = wnd;
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");   // Teil von Windows 10/11
     auto compile_fn = dc ? (pD3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
@@ -389,6 +398,9 @@ bool gpu_init(HWND wnd, int scale, bool warp) {
     rd.DepthClipEnable = FALSE;        // Tiefe wird geklemmt statt abgeschnitten (wie der 16-Bit-Z-Puffer)
     rd.ScissorEnable = TRUE;
     dev->CreateRasterizerState(&rd, &rs_ge);
+    rd.FillMode = D3D11_FILL_WIREFRAME;   // Wireframe-Modus: nur 3D-Flächen, 2D bleibt gefüllt (spielbar)
+    dev->CreateRasterizerState(&rd, &rs_wire);
+    rd.FillMode = D3D11_FILL_SOLID;
     rd.ScissorEnable = FALSE;
     dev->CreateRasterizerState(&rd, &rs_blit);
     for (int i = 0; i < 8; i++) {
@@ -483,18 +495,47 @@ void gpu_draw(const GpuState& st, const uint32_t* rgba, const GpuVtx* v, int n) 
     if (!rt.rtv || !zb.dsv) return;
     sync_vram(rt, st.fb, st.mem, st.fbw);   // vor dem ersten Zeichnen im Bild: hat die CPU (Video) hineingeschrieben?
     if (g_dirty) set_pipeline();
-    ctx->RSSetState(rs_ge);
+    bool wire = g_opt.wireframe && rs_wire && !st.flat && !st.clear && st.ztest;   // 2D-Bilder laufen meist ohne Tiefentest
+    if (wire) {   // flach gezeichnet (alle w gleich, keine Perspektive) = Bild/Knopf über den 3D-Weg, bleibt gefüllt
+        bool same_w = true;
+        for (int i = 1; i < n && same_w; i++) same_w = std::abs(v[i].w - v[0].w) < 1e-6f;
+        wire = !same_w;
+    }
+    ctx->RSSetState(wire ? rs_wire : rs_ge);
     if (g_cur_rtv != rt.rtv) {
         ctx->OMSetRenderTargets(1, &rt.rtv, zb.dsv);
         g_cur_rtv = rt.rtv;
     }
-    const D3D11_RECT sr = {st.sx1 * S, st.sy1 * S, (st.sx2 + 1) * S, (st.sy2 + 1) * S};
+    CB c = {};
+    c.screen[0] = 2.f / (float)WV;
+    c.screen[1] = 2.f / 272.f;
+    float off = 0;   // Breitbild: Versatz dieses Zeichenbefehls (siehe oben)
+    bool stretch = false;
+    const bool full_sc = st.sx1 <= 0 && st.sx2 >= 479;
+    if (WV > 480) {
+        bool perspective = false;
+        float x0 = 1e9f, x1 = -1e9f;
+        for (int i = 0; i < n; i++) {
+            x0 = std::min(x0, v[i].x);
+            x1 = std::max(x1, v[i].x);
+            perspective = perspective || std::abs(v[i].w - v[0].w) > 1e-6f;
+        }
+        const bool flat2d = !perspective && st.flat;
+        if (full_sc && (st.clear || (flat2d && !st.tex_on && x0 <= 1 && x1 >= 479))) {
+            c.screen[0] = 2.f / 480.f;   // Löschen und einfarbige Blenden: über die ganze Breite strecken
+            stretch = true;
+        }
+        else if (!flat2d || x1 - x0 > 400) off = WX;    // 3D und breite Bilder: Mitte
+        else if (x0 < 32 && x1 - x0 < 240) off = 0;     // HUD am linken Rand
+        else if (x1 > 448 && x1 - x0 < 240) off = 2 * WX;   // HUD am rechten Rand
+        else off = WX;
+    }
+    c.screen[2] = off;
+    D3D11_RECT sr = {(LONG)((st.sx1 + off) * S), st.sy1 * S, (LONG)((st.sx2 + 1 + off) * S), (st.sy2 + 1) * S};
+    if (WV > 480 && full_sc && (off == WX || stretch)) { sr.left = 0; sr.right = W; }   // volle Breite
     if (sr.right <= sr.left || sr.bottom <= sr.top) return;
     ctx->RSSetScissorRects(1, &sr);
     // Textur
-    CB c = {};
-    c.screen[0] = 2.f / 480.f;
-    c.screen[1] = 2.f / 272.f;
     if (st.tex_on && !st.clear) {
         auto it = g_textures.find(st.tex_key);
         if (it == g_textures.end() && rgba) {
@@ -571,7 +612,7 @@ bool gpu_readback(uint32_t fb, uint32_t* out) {
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(g_staging, 0, D3D11_MAP_READ, 0, &m))) return false;
     for (int y = 0; y < 272; y++) {
-        const uint32_t* row = (const uint32_t*)((const uint8_t*)m.pData + (size_t)(y * S) * m.RowPitch);
+        const uint32_t* row = (const uint32_t*)((const uint8_t*)m.pData + (size_t)(y * S) * m.RowPitch) + (size_t)(WX * S);
         for (int x = 0; x < 480; x++) {
             const uint32_t c = row[x * S];
             out[y * 480 + x] = ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255);
@@ -637,9 +678,10 @@ void gpu_present(uint32_t fb, const uint32_t* vram_pixels, const char* dump_bmp)
     }
     const float black[4] = {0, 0, 0, 1};
     ctx->ClearRenderTargetView(bb_rtv, black);
-    if (src) {   // ins Fenster einpassen (Seitenverhältnis 480:272, schwarze Ränder)
-        int dw = cw, dh = cw * 272 / 480;
-        if (dh > ch) { dh = ch; dw = ch * 480 / 272; }
+    if (src) {   // ins Fenster einpassen (Seitenverhältnis 480:272 bzw. Breitbild WV:272, schwarze Ränder)
+        const int sw = src == g_vram_srv ? 480 : WV;
+        int dw = cw, dh = cw * 272 / sw;
+        if (dh > ch) { dh = ch; dw = ch * sw / 272; }
         const D3D11_VIEWPORT vp = {(float)((cw - dw) / 2), (float)((ch - dh) / 2), (float)dw, (float)dh, 0, 1};
         ctx->OMSetRenderTargets(1, &bb_rtv, nullptr);
         ctx->RSSetViewports(1, &vp);
@@ -662,6 +704,7 @@ void gpu_present(uint32_t fb, const uint32_t* vram_pixels, const char* dump_bmp)
         HDC dc = nullptr;
         if (SUCCEEDED(surf->GetDC(FALSE, &dc))) {
             overlay_draw(dc);
+            cheats_draw(dc, cw, ch);
             surf->ReleaseDC(nullptr);
         }
         surf->Release();

@@ -9,6 +9,7 @@ add_library(diva_runtime STATIC
     src/run.cpp
     src/window.cpp
     src/overlay.cpp
+    src/cheats.cpp
     src/pad_ps.cpp
     src/alpha_guard.cpp
     gpu/gpu_d3d11.cpp

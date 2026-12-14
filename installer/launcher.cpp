@@ -274,6 +274,8 @@ HFONT g_font_icon;             // Segoe MDL2 Assets
 const int LATENCY_DEFAULT = 50;   // Standard der festen Latenz in ms
 HWND g_btn_uninst_game, g_btn_del_saves, g_btn_uninst_all, g_cb_theme, g_cb_lang;
 std::vector<HWND> g_test_ctl;
+std::vector<HWND> g_key_ctl;    // Seite "Tastenbelegung"
+HWND g_cb_wide, g_ck_wire, g_ck_mouse;
 HWND g_test_status, g_ck_test[3];
 void fill_uninstall_list();
 bool g_xbrz_touched = false;   // xBRZ von Hand umgeschaltet
@@ -314,6 +316,10 @@ extern bool g_settings_page;
 const char* RENDERER_KEYS[] = {"soft", "d3d11", "vulkan", "warp"};
 const int SCALES[] = {1, 2, 3, 4, 6, 8};
 const int FPS[] = {30, 60, 120, 240};
+const char* const WIDE_KEYS[] = {"off", "16:9", "21:9", "32:9"};   // Breitbild, settings.ini widescreen=
+
+void key_load(std::map<std::wstring, std::wstring>& m);   // Seite Tastenbelegung, weiter unten
+std::string key_settings();
 
 int xbrz_level_for(int scale) { return scale >= 6 ? 4 : scale >= 4 ? 3 : 2; }   // xBRZ-Stufe nach Skalierung
 void xbrz_auto() {   // folgt der Auflösung, bis von Hand geändert
@@ -365,6 +371,7 @@ void write_default_settings() {
 void load_settings_ui() {
     write_default_settings();
     auto m = read_kv(settings_path());
+    key_load(m);
     auto sel = [](HWND cb, int idx) { SendMessageW(cb, CB_SETCURSEL, idx, 0); };
     int r = 1;   // ohne Eintrag: Direct3D 11 (Standard)
     if (u8(m[L"renderer"]) == "soft") r = 0;
@@ -377,6 +384,11 @@ void load_settings_ui() {
     int fi = 0;
     for (int i = 0; i < 4; i++) if (FPS[i] == fps) fi = i;
     sel(g_cb_fps, fi);
+    int wi = 0;   // ohne Eintrag: aus
+    for (int i = 0; i < 4; i++) if (u8(m[L"widescreen"]) == WIDE_KEYS[i]) wi = i;
+    sel(g_cb_wide, wi);
+    SendMessageW(g_ck_wire, BM_SETCHECK, m[L"wireframe"] == L"on", 0);
+    SendMessageW(g_ck_mouse, BM_SETCHECK, m[L"mouse"] == L"on", 0);   // ohne Eintrag: aus
     SendMessageW(g_ck_xbrz, BM_SETCHECK, m[L"xbrz"] == L"on", 0);   // xBRZ nur von Hand, Stufe folgt der Auflösung
     // Feste Latenz Taste->Bild, 50..500 ms: Runtime verzögert Tasten auf diesen Mittelwert (nie künstlich länger als nötig)
     // leer = Standard (Feld zeigt grau 50)
@@ -406,11 +418,15 @@ void save_settings_ui() {
       << "gfx = 1\n"
       << "scale = " << SCALES[std::max(cur(g_cb_scale), 0)] << "\n"
       << "fps = " << FPS[std::max(cur(g_cb_fps), 0)] << "\n"
+      << "widescreen = " << WIDE_KEYS[std::max(cur(g_cb_wide), 0)] << "\n"
+      << "wireframe = " << (ck(g_ck_wire) ? "on" : "off") << "\n"
+      << "mouse = " << (ck(g_ck_mouse) ? "on" : "off") << "\n"
       << "xbrz = " << (ck(g_ck_xbrz) ? "on" : "off") << "\n"
       << "latency = " << (ck(g_ck_latency) ? "on" : "off") << "\n"
       << "audio_exclusive = " << (ck(g_ck_excl) ? "on" : "off") << "\n"
       << "fullscreen = " << (ck(g_ck_full) ? "on" : "off") << "\n"
       << latency_ui()
+      << key_settings()
       << "lang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
 }
@@ -421,6 +437,7 @@ void show_page(bool settings) {
     for (HWND h : g_main_ctl) ShowWindow(h, settings ? SW_HIDE : SW_SHOW);
     for (HWND h : g_set_ctl) ShowWindow(h, settings ? SW_SHOW : SW_HIDE);
     for (HWND h : g_test_ctl) ShowWindow(h, SW_HIDE);
+    for (HWND h : g_key_ctl) ShowWindow(h, SW_HIDE);
     if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, settings, 0);   // „?“ liegt über einer Kachel
     if (settings) {
         load_settings_ui();
@@ -1260,6 +1277,149 @@ void alpha_expired_box() {
         T(L"Alpha-Testphase beendet", L"Alpha test phase ended"), IDI_WARNING_);
 }
 
+// ---- Seite „Tastenbelegung“: je PSP-Knopf zwei Tastatur-Tasten (Klick, dann Taste drücken) und eine Controller-Taste
+// nach Position (Auswahlliste). Gespeichert als key_<knopf> = <VK> <VK> und pad_<knopf> = <position> in settings.ini;
+// die Runtime liest beides (run.cpp, window.cpp). Reihenfolge wie BUTTON_NAMES in rt.h.
+const char* const KEY_NAMES[12] = {"up", "right", "down", "left", "circle", "cross", "square", "triangle", "start", "select", "l", "r"};
+const char* const PAD_KEYS[12] = {"up", "right", "down", "left", "east", "south", "west", "north", "start", "back", "lb", "rb"};
+const int KEY_DEFAULT[12][2] = {{VK_UP, 0}, {VK_RIGHT, 0}, {VK_DOWN, 0}, {VK_LEFT, 0}, {'D', 'L'}, {'S', 'K'}, {'A', 'J'}, {'W', 'I'},
+                                {VK_RETURN, 0}, {VK_SPACE, 0}, {'Q', 0}, {'E', 0}};
+HWND g_key_btn[12][2], g_key_pad[12], g_key_status;
+int g_kv[12][2], g_kp[12];               // Tasten (VK, 0 = keine) und Controller-Position (Index in PAD_KEYS, 12 = keine)
+int g_capture_row = -1, g_capture_col = 0;   // wartet auf einen Tastendruck für dieses Feld
+
+const wchar_t* key_label(int i) {
+    static const wchar_t* de[12] = {L"Steuerkreuz ↑", L"Steuerkreuz →", L"Steuerkreuz ↓", L"Steuerkreuz ←", L"○ Kreis", L"× Kreuz",
+                                    L"□ Quadrat", L"△ Dreieck", L"START", L"SELECT", L"L", L"R"};
+    static const wchar_t* en[12] = {L"D-pad ↑", L"D-pad →", L"D-pad ↓", L"D-pad ←", L"○ Circle", L"× Cross",
+                                    L"□ Square", L"△ Triangle", L"START", L"SELECT", L"L", L"R"};
+    return g_en ? en[i] : de[i];
+}
+
+std::wstring vk_name(int vk) {
+    if (!vk) return L"—";
+    UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    switch (vk) {   // Tasten mit Erweiterungs-Bit (sonst nennt Windows die Ziffernblock-Variante)
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+    case VK_PRIOR: case VK_NEXT: case VK_RCONTROL: case VK_RMENU: case VK_DIVIDE: case VK_NUMLOCK: sc |= 0x100; break;
+    }
+    wchar_t buf[64] = {};
+    if (GetKeyNameTextW((LONG)(sc << 16), buf, 64) > 0) return buf;
+    return L"#" + std::to_wstring(vk);
+}
+
+void key_refresh() {
+    for (int i = 0; i < 12; i++) {
+        for (int c = 0; c < 2; c++)
+            SetWindowTextW(g_key_btn[i][c], (g_capture_row == i && g_capture_col == c) ? T(L"Taste drücken …", L"Press a key …")
+                                                                                       : vk_name(g_kv[i][c]).c_str());
+        SendMessageW(g_key_pad[i], CB_SETCURSEL, g_kp[i], 0);
+    }
+}
+
+void key_defaults() {
+    for (int i = 0; i < 12; i++) { g_kv[i][0] = KEY_DEFAULT[i][0]; g_kv[i][1] = KEY_DEFAULT[i][1]; g_kp[i] = i; }
+}
+
+void key_load(std::map<std::wstring, std::wstring>& m) {
+    key_defaults();
+    for (int i = 0; i < 12; i++) {
+        const std::wstring k = L"key_" + fs::path(KEY_NAMES[i]).wstring(), p = L"pad_" + fs::path(KEY_NAMES[i]).wstring();
+        if (m.count(k)) {
+            int a = 0, b = 0;
+            swscanf(m[k].c_str(), L"%d %d", &a, &b);
+            g_kv[i][0] = std::clamp(a, 0, 255);
+            g_kv[i][1] = std::clamp(b, 0, 255);
+        }
+        if (m.count(p)) {
+            g_kp[i] = 12;   // "none" oder unbekannt
+            for (int j = 0; j < 12; j++)
+                if (u8(m[p]) == PAD_KEYS[j]) g_kp[i] = j;
+        }
+    }
+}
+
+std::string key_settings() {
+    std::string s;
+    for (int i = 0; i < 12; i++)
+        s += std::string("key_") + KEY_NAMES[i] + " = " + std::to_string(g_kv[i][0]) + " " + std::to_string(g_kv[i][1]) + "\n" +
+             "pad_" + KEY_NAMES[i] + " = " + (g_kp[i] < 12 ? PAD_KEYS[g_kp[i]] : "none") + "\n";
+    return s;
+}
+
+void key_status(const std::wstring& s) { SetWindowTextW(g_key_status, s.c_str()); }
+
+// Tastendruck während der Aufnahme; true = verbraucht
+bool key_capture(const MSG& m) {
+    if (g_capture_row < 0 || (m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN)) return false;
+    int vk = (int)m.wParam;
+    if (vk == VK_SHIFT) vk = (MapVirtualKeyW((m.lParam >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT) ? VK_RSHIFT : VK_LSHIFT;
+    if (vk == VK_CONTROL) vk = (m.lParam & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU) vk = (m.lParam & (1 << 24)) ? VK_RMENU : VK_LMENU;
+    const int row = g_capture_row, col = g_capture_col;
+    g_capture_row = -1;
+    if (vk == VK_ESCAPE) { key_status(L""); key_refresh(); return true; }
+    if (vk == VK_DELETE || vk == VK_BACK) {
+        g_kv[row][col] = 0;
+        key_status(T(L"Taste entfernt.", L"Key removed."));
+    } else if (vk >= VK_F1 && vk <= VK_F24) {
+        key_status(T(L"F-Tasten sind für das Spielfenster reserviert (F1 Cheats, F3 Leistung, F11 Vollbild).",
+                     L"F keys are reserved for the game window (F1 cheats, F3 performance, F11 fullscreen)."));
+    } else if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS) {
+        key_status(T(L"Diese Taste geht nicht.", L"This key cannot be used."));
+    } else {
+        std::wstring note;
+        for (int i = 0; i < 12; i++)   // doppelte Belegung: beim anderen Knopf entfernen und Bescheid sagen
+            for (int c = 0; c < 2; c++)
+                if (g_kv[i][c] == vk && !(i == row && c == col)) {
+                    g_kv[i][c] = 0;
+                    note = vk_name(vk) + T(L" war bei „", L" was on “") + key_label(i) + T(L"“ belegt, dort entfernt.", L"”, removed there.");
+                }
+        g_kv[row][col] = vk;
+        key_status(note);
+    }
+    key_refresh();
+    return true;
+}
+
+void show_key_page(bool on) {
+    for (HWND h : g_set_ctl) ShowWindow(h, on ? SW_HIDE : SW_SHOW);
+    for (HWND h : g_key_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
+    g_capture_row = -1;
+    if (on) {
+        auto m = read_kv(settings_path());
+        key_load(m);
+        key_status(L"");
+        key_refresh();
+    }
+}
+
+// Wireframe angehakt: Warnung, bis "Nicht mehr anzeigen" gewählt wurde
+void wire_notice() {
+    if (g_state[L"wire_notice_hide"] == L"1") return;
+    const wchar_t* text = T(L"Im Wireframe-Modus werden die 3D-Modelle nur als Gitterlinien gezeichnet und sind dadurch "
+                            L"durchsichtig.\n\nDabei ist auch Mikus Unterwäsche sichtbar.\n\n"
+                            L"Menüs, Schrift, Bilder und Noten bleiben normal, das Spiel bleibt spielbar. Nur mit Direct3D 11.",
+                            L"In wireframe mode the 3D models are drawn as grid lines only, so they are see-through.\n\n"
+                            L"This also makes Miku's underwear visible.\n\n"
+                            L"Menus, text, pictures and notes stay normal, the game stays playable. Direct3D 11 only.");
+    TASKDIALOGCONFIG tc = {sizeof tc};
+    tc.hwndParent = g_wnd;
+    tc.hInstance = GetModuleHandleW(nullptr);
+    tc.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW;
+    tc.dwCommonButtons = TDCBF_OK_BUTTON;
+    tc.pszWindowTitle = T(L"Achtung", L"Attention");
+    tc.pszMainIcon = TD_WARNING_ICON;
+    tc.pszMainInstruction = T(L"ACHTUNG", L"WARNING");
+    tc.pszContent = text;
+    tc.pszVerificationText = T(L"Nicht mehr anzeigen", L"Don't show again");
+    BOOL hide = FALSE;
+    using Fn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
+    auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
+    if (!fn || FAILED(fn(&tc, nullptr, nullptr, &hide))) msg(text, T(L"Achtung", L"Attention"), IDI_WARNING_);
+    if (hide) { g_state[L"wire_notice_hide"] = L"1"; save_state(); }
+}
+
 void show_test_page(bool on) {
     for (HWND h : g_set_ctl) ShowWindow(h, on ? SW_HIDE : SW_SHOW);
     for (HWND h : g_test_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
@@ -1753,7 +1913,8 @@ HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, i
 
 enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
        ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_TESTS, ID_TEST_A, ID_TEST_B, ID_TEST_C,
-       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL };
+       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
+       ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_KEY_A = 1000, ID_PAD_A = 1100 };
 
 // Steuerelemente anlegen (auch nach Sprachwechsel, vorher destroy_ui)
 void build_ui() {
@@ -1790,8 +1951,19 @@ void build_ui() {
     g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 142, scales, 6, ID_SOON_S);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
     g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 174, fps_names, 4, ID_SOON_F);
+    SetWindowPos(g_cb_fps, nullptr, 0, 0, 150, 300, SWP_NOMOVE | SWP_NOZORDER);
+    // Breitbild rechts daneben: mehr 3D-Szene sichtbar, 2D bleibt unverzerrt (nur Direct3D 11)
+    mk(L"STATIC", T(L"Breitbild", L"Widescreen"), 0, 420, 178, 100, 24, 0, g_font, &g_set_ctl);
+    g_cb_wide = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 520, 174, 150, 300, 0, g_font, &g_set_ctl);
+    {
+        const wchar_t* wide_names[] = {T(L"Aus (Original)", L"Off (original)"), L"16:9", L"21:9", L"32:9"};
+        for (const wchar_t* t : wide_names) SendMessageW(g_cb_wide, CB_ADDSTRING, 0, (LPARAM)t);
+    }
     g_ck_xbrz = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 210, 18, 24, ID_XBRZ, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 212, 186, 24, ID_XBRZ_LABEL, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 212, 150, 24, ID_XBRZ_LABEL, g_font, &g_set_ctl);
+    // Fun-Modus: 3D als Gitterlinien (nur Direct3D 11), Warnung beim Anhaken
+    g_ck_wire = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 225, 210, 18, 24, ID_WIRE, g_font, &g_set_ctl);
+    mk(L"STATIC", L"Wireframe", SS_NOTIFY, 247, 212, 130, 24, ID_WIRE_LABEL, g_font, &g_set_ctl);
     g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 210, 18, 24, ID_EXCL, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 417, 212, 310, 24,
        ID_EXCL_LABEL, g_font, &g_set_ctl);
@@ -1804,12 +1976,42 @@ void build_ui() {
        SS_NOTIFY, 62, 336, 600, 24, ID_UNKNOWN_LABEL, g_font, &g_set_ctl);
     g_ck_full = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 304, 18, 24, ID_FULL, g_font, &g_set_ctl);
     mk(L"STATIC", T(L"Im Vollbild starten", L"Start in fullscreen"), SS_NOTIFY, 62, 306, 300, 24, ID_FULL_LABEL, g_font, &g_set_ctl);
+    // Maus: Linksklick = Kreis, Rechtsklick = Kreuz, Mausrad = Pfeil hoch/runter
+    g_ck_mouse = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 304, 18, 24, ID_MOUSE, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Maus im Spiel (Links = Kreis, Rechts = Kreuz, Rad = hoch/runter)", L"Mouse in game (left = circle, right = cross, wheel = up/down)"),
+       SS_NOTIFY, 417, 306, 330, 24, ID_MOUSE_LABEL, g_font, &g_set_ctl);
     g_btn_uninst_game = mk(L"BUTTON", T(L"Spiel deinstallieren", L"Uninstall game"), WS_TABSTOP, 40, 370, 220, 30, ID_UNINST_GAME, g_font, &g_set_ctl);
     g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren", L"Uninstall everything"), WS_TABSTOP, 270, 370, 220, 30, ID_UNINST_ALL, g_font, &g_set_ctl);
+    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 500, 370, 230, 30, ID_KEYS, g_font, &g_set_ctl);
     g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_SAVE, g_font, &g_set_ctl);
     g_btn_back = mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 416, 160, 36, ID_BACK, g_font, &g_set_ctl);
     // Testseite nur im Entwickler-Build
     if (!is_installed()) mk(L"BUTTON", L"Tests …", WS_TABSTOP, 570, 416, 160, 36, ID_TESTS, g_font, &g_set_ctl);
+
+    // Seite Tastenbelegung
+    mk(L"STATIC", T(L"Tastenbelegung", L"Key bindings"), 0, 30, 70, 600, 26, 0, g_font_tile, &g_key_ctl);
+    mk(L"STATIC", T(L"PSP-Knopf", L"PSP button"), 0, 40, 96, 120, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", T(L"Taste 1", L"Key 1"), SS_CENTER, 170, 96, 150, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", T(L"Taste 2", L"Key 2"), SS_CENTER, 330, 96, 150, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", L"Controller", SS_CENTER, 490, 96, 220, 22, 0, g_font, &g_key_ctl);
+    {
+        const wchar_t* pads_de[13] = {L"Steuerkreuz ↑", L"Steuerkreuz →", L"Steuerkreuz ↓", L"Steuerkreuz ←", L"Rechts (○ / B)", L"Unten (× / A)",
+                                      L"Links (□ / X)", L"Oben (△ / Y)", L"Start / Options", L"Select / Back / Share", L"L1 / LB", L"R1 / RB", L"—"};
+        const wchar_t* pads_en[13] = {L"D-pad ↑", L"D-pad →", L"D-pad ↓", L"D-pad ←", L"Right (○ / B)", L"Bottom (× / A)",
+                                      L"Left (□ / X)", L"Top (△ / Y)", L"Start / Options", L"Select / Back / Share", L"L1 / LB", L"R1 / RB", L"—"};
+        for (int i = 0; i < 12; i++) {
+            const int y = 118 + i * 23;
+            mk(L"STATIC", key_label(i), 0, 40, y + 2, 125, 20, 0, g_font, &g_key_ctl);
+            for (int c = 0; c < 2; c++)
+                g_key_btn[i][c] = mk(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 170 + c * 160, y, 150, 22, ID_KEY_A + i * 2 + c, g_font, &g_key_ctl);
+            g_key_pad[i] = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 490, y, 220, 400, ID_PAD_A + i, g_font, &g_key_ctl);
+            for (const wchar_t* t : g_en ? pads_en : pads_de) SendMessageW(g_key_pad[i], CB_ADDSTRING, 0, (LPARAM)t);
+        }
+    }
+    g_key_status = mk(L"STATIC", L"", 0, 40, 394, 690, 20, 0, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_KEY_SAVE, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 416, 160, 36, ID_KEY_BACK, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 390, 416, 160, 36, ID_KEY_RESET, g_font, &g_key_ctl);
 
     // Seite Tests (T90)
     mk(L"STATIC", T(L"Tests: Alpha-Testphase", L"Tests: alpha test phase"), 0, 30, 75, 600, 30, 0, g_font_tile, &g_test_ctl);
@@ -1837,6 +2039,7 @@ void destroy_ui() {
     g_main_ctl.clear();
     g_set_ctl.clear();
     g_test_ctl.clear();
+    g_key_ctl.clear();
 }
 
 bool g_settings_page = false;
@@ -1963,9 +2166,26 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             save_state();
             SendMessageW(g_ck_unknown, BM_SETCHECK, on, 0);
         }
-        else if ((id == ID_EXCL_LABEL || id == ID_FULL_LABEL) && HIWORD(wp) == STN_CLICKED) {   // Text klickbar
-            HWND c = id == ID_EXCL_LABEL ? g_ck_excl : g_ck_full;
+        else if ((id == ID_EXCL_LABEL || id == ID_FULL_LABEL || id == ID_MOUSE_LABEL || id == ID_WIRE_LABEL) && HIWORD(wp) == STN_CLICKED) {   // Text klickbar
+            HWND c = id == ID_EXCL_LABEL ? g_ck_excl : id == ID_FULL_LABEL ? g_ck_full : id == ID_MOUSE_LABEL ? g_ck_mouse : g_ck_wire;
             SendMessageW(c, BM_SETCHECK, SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
+            if (c == g_ck_wire && SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED) wire_notice();
+        }
+        else if (id == ID_WIRE && SendMessageW(g_ck_wire, BM_GETCHECK, 0, 0) == BST_CHECKED) wire_notice();
+        else if (id == ID_KEYS) show_key_page(true);
+        else if (id == ID_KEY_BACK) show_key_page(false);
+        else if (id == ID_KEY_SAVE) { g_capture_row = -1; save_settings_ui(); show_key_page(false); }
+        else if (id == ID_KEY_RESET) { key_defaults(); g_capture_row = -1; key_status(T(L"Standardbelegung wiederhergestellt (noch nicht gespeichert).", L"Default bindings restored (not saved yet).")); key_refresh(); }
+        else if (id >= ID_KEY_A && id < ID_KEY_A + 24) { g_capture_row = (id - ID_KEY_A) / 2; g_capture_col = (id - ID_KEY_A) % 2;
+            key_status(T(L"Neue Taste drücken (Esc = abbrechen, Entf = leeren).", L"Press the new key (Esc = cancel, Del = clear).")); key_refresh(); }
+        else if (id >= ID_PAD_A && id < ID_PAD_A + 12 && HIWORD(wp) == CBN_SELCHANGE) {
+            const int row = id - ID_PAD_A, sel = (int)SendMessageW(g_key_pad[row], CB_GETCURSEL, 0, 0);
+            std::wstring note;
+            for (int i = 0; i < 12; i++)
+                if (i != row && sel < 12 && g_kp[i] == sel) { g_kp[i] = 12; note = std::wstring(T(L"Diese Controller-Taste war bei „", L"This controller button was on “")) + key_label(i) + T(L"“, dort entfernt.", L"”, removed there."); }
+            g_kp[row] = sel;
+            key_status(note);
+            key_refresh();
         }
         else if (id == ID_TESTS) show_test_page(true);
         else if (id == ID_TEST_BACK) show_test_page(false);
@@ -2184,6 +2404,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetTimer(g_wnd, 1, 6u * 3600u * 1000u, nullptr);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (key_capture(m)) continue;   // Tastenbelegung: Taste aufnehmen
         if (IsDialogMessageW(g_wnd, &m)) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);

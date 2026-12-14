@@ -15,6 +15,14 @@ namespace rt {
 
 Options g_opt;
 
+// Breitbild: "16:9", "21:9", "32:9", "1.78"; "off"/leer = 0. Nur breiter als die PSP (480:272) zählt.
+static float parse_aspect(const std::string& v) {
+    float a = 0, b = 0;
+    if (sscanf(v.c_str(), "%f:%f", &a, &b) == 2 && b > 0) a /= b;
+    else if (sscanf(v.c_str(), "%f", &a) != 1) a = 0;
+    return a > 480.f / 272.f + 0.01f ? std::min(a, 4.f) : 0.f;
+}
+
 // T41: settings.ini des Launchers
 static void load_settings(const std::string& path) {
     std::ifstream f(path);
@@ -40,6 +48,24 @@ static void load_settings(const std::string& path) {
         else if (k == "xbrz") g_opt.xbrz = v;
         else if (k == "fps") g_opt.fps = atoi(v.c_str());
         else if (k == "scale") g_opt.scale = std::clamp(atoi(v.c_str()), 1, 8);
+        else if (k == "widescreen") g_opt.widescreen = parse_aspect(v);
+        else if (k == "wireframe") g_opt.wireframe = on;
+        else if (k == "mouse") g_opt.mouse = on;
+        else if (k.rfind("key_", 0) == 0 || k.rfind("pad_", 0) == 0) {   // Tastenbelegung
+            int i = 0;
+            while (i < 12 && k.substr(4) != BUTTON_NAMES[i]) i++;
+            if (i == 12) continue;
+            if (k[0] == 'k') {
+                int a = 0, b = 0;
+                sscanf(v.c_str(), "%d %d", &a, &b);
+                g_opt.key_vk[i][0] = std::clamp(a, 0, 255);
+                g_opt.key_vk[i][1] = std::clamp(b, 0, 255);
+            } else {
+                for (int j = 0; j < 12; j++)
+                    if (v == PAD_NAMES[j]) g_opt.pad_src[i] = BUTTON_BITS[j];
+                if (v == "none") g_opt.pad_src[i] = 0;
+            }
+        }
     }
 }
 
@@ -89,6 +115,7 @@ int run(int argc, char** argv) {
             g_opt.log_level = (PspLogLevel)(p - letters);
             continue;
         }
+        if (strcmp(argv[i], "--widescreen") == 0 && i + 1 < argc) { g_opt.widescreen = parse_aspect(argv[++i]); continue; }
         if (value("--scale", scale)) {
             g_opt.scale = atoi(scale.c_str());
             if (g_opt.scale < 1 || g_opt.scale > 6) { usage(); return EXIT_USAGE; }
