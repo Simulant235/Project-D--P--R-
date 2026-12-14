@@ -1,10 +1,8 @@
 # Changelog
 
-## [0.7.1-alpha.1]
-
-- Launcher im neuen Design: Icons, Einstellungen mit Tabs (Grafik, Spielen, Launcher, Deinstallieren)
 ## [0.7.0-alpha.1]
 
+- Launcher im neuen Design: Icons, Einstellungen mit Tabs (Grafik, Spielen, Launcher, Deinstallieren)
 - Cheats: F1 im Spiel öffnet das Menü, z.B. „Lebensbalken sinkt nicht“; eigene Codes in cheats\1st.ini
 - Breitbild 16:9, 21:9, 32:9 (Direct3D 11)
 - Wireframe-Anzeige (Direct3D 11)
