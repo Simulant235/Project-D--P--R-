@@ -28,7 +28,7 @@ inline constexpr const char* PAD_NAMES[12] = {"up", "right", "down", "left", "ea
 
 struct Options {
     std::string iso, eboot, log_path, save_dir, ipc;
-    std::string game = "1st";       // Spiel (Cheat-Dateien <Datenordner>/cheats/<spiel>.ini); die Alpha baut nur 1st
+    std::string game = "1st";       // Spiel (Überlebensmodus nur für 1st); die Alpha baut nur 1st
     // settings.ini key_<knopf> = <VK> [<VK>]: zwei Tastatur-Tasten je PSP-Knopf (0 = keine); pad_<knopf> = <position>.
     // Fehlt ein Schlüssel, gilt die bisherige Belegung (Pfeile, D/L, S/K, A/J, W/I, Enter, Leertaste, Q, E).
     int key_vk[12][2] = {{0x26, 0}, {0x27, 0}, {0x28, 0}, {0x25, 0}, {'D', 'L'}, {'S', 'K'}, {'A', 'J'}, {'W', 'I'},
@@ -45,12 +45,11 @@ struct Options {
     float widescreen = 0;     // settings.ini widescreen=16:9|21:9|32:9 (nur D3D11): Seitenverhältnis, 0 = Original 480x272
     bool wireframe = false;   // settings.ini wireframe=on (Fun-Modus, nur D3D11): 3D-Flächen nur als Linien
     bool mouse = false;       // settings.ini mouse=on: links Kreis, rechts Kreuz, Rad hoch/runter
+    bool survival = false;    // settings.ini survival=on: Lebensbalken sinkt nicht (cheats.cpp)
     bool mute = false;        // --mute: kein Ton
     bool overlay = false;     // --overlay: Leistungsanzeige gleich beim Start an (sonst F3)
     std::string settings_path;       // --settings <datei>
     std::string lang = "de";         // settings.ini lang=de|en
-    std::string alpha_test;          // --alpha-test expired|tamper
-    bool alpha_tamper = false;       // Fall B
     bool input_log = false;   // --input-log: Latenz Taste -> Spiel -> Bild -> Treffer-Ton ins Log (INPUT)
     std::vector<int> shots;   // --shot <sekunden>, mehrfach
     std::vector<std::pair<uint64_t, uint32_t>> presses;   // --press <s>:<taste>: Zeitpunkt (µs), Tastenbits
@@ -171,9 +170,6 @@ int run(int argc, char** argv);                         // main() der Spiel-.exe
 extern std::vector<std::pair<uint32_t, uint32_t>> g_code_ranges;   // ausführbare Abschnitte des Spiels (loader.cpp)
 
 // ---------------------------------------------------------------- Cheats (cheats.cpp)
-void cheats_tick(uint8_t* mem);          // eingeschaltete CWCheat-Codes anwenden (VBlank)
-bool cheats_key(unsigned vk);           // F1-Menü: Taste verarbeiten, true = verbraucht
-bool cheats_menu_open();
-void cheats_note_buttons(uint32_t b);   // Tasten für Joker-Codes
+void cheats_tick(uint8_t* mem);          // Überlebensmodus anwenden (VBlank, survival=on)
 
 } // namespace rt

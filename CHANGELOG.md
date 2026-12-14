@@ -2,8 +2,13 @@
 
 ## [0.7.0-alpha.1]
 
-- Launcher im neuen Design: Icons, Einstellungen mit Tabs (Grafik, Spielen, Launcher, Deinstallieren)
-- Cheats: F1 im Spiel öffnet das Menü, z.B. „Lebensbalken sinkt nicht“; eigene Codes in cheats\1st.ini
+- Launcher im neuen Design: Icons, Einstellungen mit Tabs (Grafik, Spielen, Launcher, Deinstallieren, Modding)
+- Startseite mit drei Kacheln 1st, 2nd, Extend (Icons hell/dunkel); 2nd und Extend gesperrt mit „In Arbeit“
+- Hinweise und Warnungen als Fenster im Launcher-Design; „Ausgeblendete Hinweise wieder anzeigen“ unter Einstellungen > Launcher
+- Grafik-Auswahl: CPU (Software), Direct3D 11, Direct3D 11 WARP; Vulkan entfernt
+- Neuer Tab „Modding“: Hinweis auf geplante Funktionen (Charting, Modell- und Textur-Export für MMD/Blender)
+- Knöpfe „Installationsordner öffnen“ und „Spielstand-Ordner öffnen“
+- Cheat: Überlebensmodus (Lebensbalken sinkt nicht), Häkchen unter Spielen
 - Breitbild 16:9, 21:9, 32:9 (Direct3D 11)
 - Wireframe-Anzeige (Direct3D 11)
 - Maus im Spiel (links Kreis, rechts Kreuz, Rad hoch/runter), in den Einstellungen einschaltbar

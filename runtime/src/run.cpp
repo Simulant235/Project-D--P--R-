@@ -8,7 +8,6 @@
 
 #include <windows.h>
 
-#include "alpha_guard.h"
 #include "rt.h"
 
 namespace rt {
@@ -51,6 +50,7 @@ static void load_settings(const std::string& path) {
         else if (k == "widescreen") g_opt.widescreen = parse_aspect(v);
         else if (k == "wireframe") g_opt.wireframe = on;
         else if (k == "mouse") g_opt.mouse = on;
+        else if (k == "survival") g_opt.survival = on;
         else if (k.rfind("key_", 0) == 0 || k.rfind("pad_", 0) == 0) {   // Tastenbelegung
             int i = 0;
             while (i < 12 && k.substr(4) != BUTTON_NAMES[i]) i++;
@@ -105,8 +105,7 @@ int run(int argc, char** argv) {
         };
         std::string level, scale, dump, watch;
         if (value("--iso", g_opt.iso) || value("--eboot", g_opt.eboot) || value("--log", g_opt.log_path) ||
-            value("--save-dir", g_opt.save_dir) || value("--ipc", g_opt.ipc) || value("--settings", g_opt.settings_path) ||
-            value("--alpha-test", g_opt.alpha_test))
+            value("--save-dir", g_opt.save_dir) || value("--ipc", g_opt.ipc) || value("--settings", g_opt.settings_path))
             continue;
         if (value("--log-level", level)) {
             static const char letters[] = "EWIDV";
@@ -151,20 +150,6 @@ int run(int argc, char** argv) {
 
     log_init(g_opt.log_path, g_opt.log_level);
     SetUnhandledExceptionFilter(on_crash);
-    {   // T90: Fall A beendet sauber, Fall B greift auf dem Titelbildschirm (window.cpp)
-        const alpha::Result ar = alpha::check(g_opt.alpha_test.c_str());
-        if (ar.state == alpha::State::Expired) {
-            psp_log(PSP_LOG_INFO, "BOOT", "Alpha-Testphase beendet");
-            MessageBoxW(nullptr,
-                        g_opt.lang == "en"
-                            ? L"The alpha test phase for this version has ended.\n\nThanks for testing! The first official release will be published soon."
-                            : L"Die Alpha-Testphase für diese Version ist beendet.\n\nDanke fürs Testen! Bald wird der erste offizielle Release veröffentlicht.",
-                        L"DIVA PSP Recomp", MB_ICONINFORMATION | MB_OK);
-            log_shutdown();
-            return EXIT_OK;
-        }
-        g_opt.alpha_tamper = ar.state == alpha::State::Tampered;
-    }
     psp_log(PSP_LOG_INFO, "BOOT", "diva-psp-recomp runtime, iso=%s", g_opt.iso.c_str());
     std::string error;
     if (!g_iso.open(g_opt.iso, &error)) fatal(EXIT_NOT_FOUND, "BOOT", "%s", error.c_str());

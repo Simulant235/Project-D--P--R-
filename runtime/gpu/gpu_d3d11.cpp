@@ -25,7 +25,6 @@
 namespace rt {
 
 void overlay_draw(HDC dc);   // overlay.cpp (Leistungsanzeige F3), zeichnet per GDI auf den Backbuffer
-void cheats_draw(HDC dc, int cw, int ch);    // cheats.cpp
 
 namespace {
 
@@ -704,7 +703,6 @@ void gpu_present(uint32_t fb, const uint32_t* vram_pixels, const char* dump_bmp)
         HDC dc = nullptr;
         if (SUCCEEDED(surf->GetDC(FALSE, &dc))) {
             overlay_draw(dc);
-            cheats_draw(dc, cw, ch);
             surf->ReleaseDC(nullptr);
         }
         surf->Release();

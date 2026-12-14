@@ -17,7 +17,6 @@
 namespace rt {
 
 void overlay_draw(HDC dc);   // overlay.cpp
-void cheats_draw(HDC dc, int cw, int ch);     // cheats.cpp
 
 namespace {
 HWND g_wnd = nullptr;
@@ -94,7 +93,6 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_KEYDOWN && wp == VK_F3) { overlay_toggle(); return 0; }   // Leistungsanzeige
     if (msg == WM_KEYDOWN && wp == VK_F4) { overlay_save(); return 0; }     // letzte 15 s der Leistungsanzeige speichern
-    if (msg == WM_KEYDOWN && cheats_key((unsigned)wp)) return 0;   // F1: Cheat-Menü
     // Maus (mouse=on): links = Kreis, rechts = Kreuz, Rad = Steuerkreuz hoch/runter (je Raste ein Druck). Der Klick, der
     // das Fenster nur nach vorne holt, zählt nicht (MA_ACTIVATEANDEAT).
     if (g_opt.mouse) {
@@ -192,44 +190,9 @@ static void save_shot(int sec) {
     psp_log(PSP_LOG_INFO, "WINDOW", "Bild gespeichert: %s (fb=0x%08X fmt=%u stride=%u)", name, g_fb_addr, g_fb_format, g_fb_stride);
 }
 
-// Fall B: Titelbild am türkisen Kreis unten links erkennen, nach 0,7 s einfrieren + Fehler
-static void alpha_tamper_tick() {
-    static uint64_t seen = 0;
-    if (!seen) {
-        int teal = 0, n = 0;
-        for (int y = 200; y < 272; y += 2)
-            for (int x = 0; x < 120; x += 2, n++) {
-                const uint32_t c = g_pixels[(size_t)y * 480 + (size_t)x];
-                const int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-                if (b > 150 && g > 120 && r < 120) teal++;
-            }
-        if (teal * 100 > n * 20) seen = wall_us();
-        return;
-    }
-    if (wall_us() - seen < 700000) return;
-    // Hallo, du hast es gefunden! Dieser „Grafikfehler“ ist keiner: Er ist die Absturz-Imitation der Alpha (Fall B) und
-    // kommt nur, wenn die Windows-Uhr verstellt ist. Mit richtiger Uhr (Windows: „Uhrzeit automatisch festlegen“) startet
-    // das Spiel wieder ganz normal.
-    // Und weil du dir die Mühe gemacht hast, so tief in den Code zu schauen, hast du es dir verdient, auch nach der Alpha
-    // weiterzuspielen. So geht's (im Installationsordner %LOCALAPPDATA%\DIVA PSP Recomp):
-    //   1. In src\cmake\alpha.cmake die Zeile  set(DIVA_ALPHA_EXPIRES "…")  in  set(DIVA_ALPHA_EXPIRES "")  ändern
-    //      (leer = kein Ablaufdatum).
-    //   2. Den Ordner games\1st löschen und den Launcher starten: Er baut das Spiel ohne Ablaufdatum neu.
-    //   3. Der Knopf „Spielen“ im Launcher prüft das Datum selbst noch. Darum das Spiel direkt starten:
-    //      games\1st\diva1st.exe --iso games\1st\diva1st.iso --settings config\settings.ini --save-dir saves
-    //      (aus dem Installationsordner heraus, z.B. als Verknüpfung).
-    // Ein Update überschreibt src\ wieder; dann Schritt 1 und 2 wiederholen. Viel Spaß, und danke fürs Testen!
-    audio_freeze();
-    psp_log(PSP_LOG_ERROR, "WINDOW", "FATAL: Failed to create D3D11 rendering context [0x887A0020]");
-    Sleep(900);
-    MessageBoxW(g_wnd, L"FATAL: Failed to create D3D11 rendering context [0x887A0020]. Check GPU drivers.", L"DIVA PSP Recomp",
-                MB_ICONERROR | MB_OK);
-    exit_process(EXIT_DEVICE);
-}
-
 // pro VBlank aus dem Scheduler: Nachrichten, Framebuffer zeigen
 void window_vblank(const uint8_t* mem) {
-    cheats_tick(const_cast<uint8_t*>(mem));     // Cheats (F1)
+    cheats_tick(const_cast<uint8_t*>(mem));     // Überlebensmodus (survival=on)
     if (g_in.open && !g_in.shown) g_in.shown = wall_us();
     if (g_in.open && wall_us() > g_in.game + 400000) in_close("Treffer: noch nicht erkennbar");
     static size_t next_shot = 0;
@@ -245,18 +208,15 @@ void window_vblank(const uint8_t* mem) {
     const uint32_t bpp = g_fb_format == 3 ? 4 : 2;
     if (!mem_valid(base, g_fb_stride * 271 * bpp + 480 * bpp)) return;
     // D3D11: Hat die GPU in diesen Framebuffer gezeichnet, zeigt die Swapchain ihr Renderziel. Pixel nur für
-    // --shot und Fall B zurücklesen. Sonst wie bisher aus dem VRAM.
+    // --shot zurücklesen. Sonst wie bisher aus dem VRAM.
     const uint32_t gpu_fb = 0x04000000u | (base & 0x1FFFF0u);   // Schlüssel wie im Renderer (Adresse aus 0x9C)
     const bool gpu = g_wnd && gpu_active(), gpu_drawn = gpu && gpu_has_target(gpu_fb);
     if (gpu_drawn) {
         gpu_sync_vram(gpu_fb, mem, g_fb_stride);   // von der CPU geschrieben (Video)? Dann ins Renderziel übernehmen
         char present_bmp[64] = {};
-        if ((shot || g_opt.alpha_tamper) && gpu_readback(gpu_fb, g_pixels.data())) {
-            if (shot) {
-                snprintf(present_bmp, sizeof present_bmp, "generated/present_%03d.bmp", g_opt.shots[next_shot]);
-                save_shot(g_opt.shots[next_shot++]);
-            }
-            if (g_opt.alpha_tamper) alpha_tamper_tick();
+        if (shot && gpu_readback(gpu_fb, g_pixels.data())) {
+            snprintf(present_bmp, sizeof present_bmp, "generated/present_%03d.bmp", g_opt.shots[next_shot]);
+            save_shot(g_opt.shots[next_shot++]);
         }
         gpu_present(gpu_fb, nullptr, present_bmp[0] ? present_bmp : nullptr);
         return;
@@ -272,7 +232,6 @@ void window_vblank(const uint8_t* mem) {
         }
     }
     if (shot) save_shot(g_opt.shots[next_shot++]);
-    if (g_opt.alpha_tamper) alpha_tamper_tick();
     if (!g_wnd) return;
     if (gpu) { gpu_present(gpu_fb, g_pixels.data()); return; }
     BITMAPINFO bi = {};
@@ -297,7 +256,6 @@ void window_vblank(const uint8_t* mem) {
     for (const RECT& r : bars)
         if (r.right > r.left && r.bottom > r.top) FillRect(dc, &r, black);
     overlay_draw(dc);
-    cheats_draw(dc, cw, ch);
     ReleaseDC(g_wnd, dc);
 }
 
@@ -353,8 +311,6 @@ uint32_t ctrl_buttons() {
     const uint64_t now = time_us();
     for (const auto& p : g_opt.presses)
         if (now >= p.first && now < p.first + 250000) b |= p.second;
-    cheats_note_buttons(b);
-    if (cheats_menu_open()) return 0;   // Cheat-Menü offen: Spiel bekommt keine Tasten
     if (g_wnd) {   // neu gedrückte Aktionstaste: Latenzmessung beginnen (Overlay, --input-log)
         static uint32_t last = 0;
         static uint64_t rel_seen[4] = {};   // letzte Abfrage, bei der das Spiel die Taste losgelassen sah

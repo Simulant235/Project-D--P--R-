@@ -1,4 +1,4 @@
-// Ressourcen des Launchers: Icons und PNGs (Herkunft und Lizenz: res/ATTRIBUTION.md). Alpha: nur Kachel 1st
+// Ressourcen des Launchers: Icons und PNGs (Herkunft und Lizenz: res/ATTRIBUTION.md). Alpha: Kacheln 1st, 2nd, Extend
 #include "launcher_res.h"
 
 IDI_APP       ICON "res/app.ico"
@@ -9,6 +9,8 @@ IDI_ABOUT     ICON "res/about.ico"
 IDI_UNINSTALL ICON "res/uninstall.ico"
 
 IDP_GAME_1ST    RCDATA "res/png/game_1st_black_64.png"
+IDP_GAME_2ND    RCDATA "res/png/game_2nd_black_64.png"
+IDP_GAME_EXTEND RCDATA "res/png/game_extend_black_64.png"
 IDP_LOADING     RCDATA "res/png/loading_black_32.png"
 IDP_WARNING     RCDATA "res/png/warning_black_24.png"
 IDP_SUCCESS     RCDATA "res/png/success_black_32.png"
@@ -16,5 +18,7 @@ IDP_ERROR       RCDATA "res/png/error_black_32.png"
 
 // Weiße Varianten für das dunkle Design
 IDP_GAME_1ST_W    RCDATA "res/png/game_1st_white_64.png"
+IDP_GAME_2ND_W    RCDATA "res/png/game_2nd_white_64.png"
+IDP_GAME_EXTEND_W RCDATA "res/png/game_extend_white_64.png"
 IDP_LOADING_W     RCDATA "res/png/loading_white_32.png"
 IDP_WARNING_W     RCDATA "res/png/warning_white_24.png"

@@ -32,7 +32,6 @@
 #include <vector>
 
 #include "launcher_res.h"
-#include "alpha_guard.h"
 
 #ifdef _MSC_VER
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -260,12 +259,112 @@ int msg(const std::wstring& text, const wchar_t* title, int icon, UINT buttons =
     return MessageBoxIndirectW(&mb);
 }
 
+// Hinweisfenster im Launcher-Design (hell/dunkel): große fette Überschrift, Text, optional "Nicht mehr anzeigen".
+// Höhe passt sich dem Text an. Liefert true, wenn der Haken gesetzt wurde (hide == nullptr: kein Haken).
+bool notice(HWND owner, const wchar_t* title, const wchar_t* head, const std::wstring& text, const wchar_t* hide) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = [](HWND w, UINT m, WPARAM wp, LPARAM lp) -> LRESULT {
+            if ((m == WM_COMMAND && LOWORD(wp) == IDOK) || m == WM_CLOSE) { DestroyWindow(w); return 0; }
+            if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORBTN) {
+                SetBkMode((HDC)wp, TRANSPARENT);
+                SetTextColor((HDC)wp, g_fg);
+                SetBkColor((HDC)wp, g_bg);
+                return (LRESULT)g_bg_brush;
+            }
+            if (m == WM_DRAWITEM) {   // OK-Knopf im dunklen Design selbst zeichnen
+                auto* d = (DRAWITEMSTRUCT*)lp;
+                const bool down = d->itemState & ODS_SELECTED;
+                HBRUSH b = CreateSolidBrush(down ? RGB(70, 70, 70) : RGB(51, 51, 51));
+                FillRect(d->hDC, &d->rcItem, b);
+                DeleteObject(b);
+                HBRUSH f = CreateSolidBrush(d->itemState & ODS_FOCUS ? RGB(140, 140, 140) : RGB(90, 90, 90));
+                FrameRect(d->hDC, &d->rcItem, f);
+                DeleteObject(f);
+                wchar_t t[16];
+                GetWindowTextW(d->hwndItem, t, 16);
+                SetBkMode(d->hDC, TRANSPARENT);
+                SetTextColor(d->hDC, RGB(240, 240, 240));
+                DrawTextW(d->hDC, t, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                return TRUE;
+            }
+            if (m == WM_ERASEBKGND) {
+                RECT rc;
+                GetClientRect(w, &rc);
+                FillRect((HDC)wp, &rc, g_bg_brush ? g_bg_brush : (HBRUSH)GetStockObject(WHITE_BRUSH));
+                return 1;
+            }
+            return DefWindowProcW(w, m, wp, lp);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        wc.lpszClassName = L"DivaNotice";
+        RegisterClassW(&wc);
+        reg = true;
+    }
+    static HFONT big = CreateFontW(-34, 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT body = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const int W = 560, tw = W - 72;
+    int head_h = 48, text_h = 120;
+    if (HDC dc = GetDC(nullptr)) {   // Höhe von Überschrift und Text messen
+        RECT r = {0, 0, tw, 0};
+        HGDIOBJ o = SelectObject(dc, big);
+        DrawTextW(dc, head, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_CENTER);
+        head_h = r.bottom + 8;
+        r = {0, 0, tw, 0};
+        SelectObject(dc, body);
+        DrawTextW(dc, text.c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK);
+        text_h = r.bottom + 8;
+        SelectObject(dc, o);
+        ReleaseDC(nullptr, dc);
+    }
+    const int ch = 18 + head_h + 14 + text_h + (hide ? 40 : 8) + 60;
+    RECT wr = {0, 0, W, ch};
+    AdjustWindowRectEx(&wr, WS_CAPTION | WS_SYSMENU | WS_POPUP, FALSE, WS_EX_DLGMODALFRAME);
+    const int H = wr.bottom - wr.top;
+    RECT pr = {};
+    if (owner) GetWindowRect(owner, &pr);
+    else pr = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DivaNotice", title, WS_CAPTION | WS_SYSMENU | WS_POPUP,
+                             (pr.left + pr.right - W) / 2, (pr.top + pr.bottom - H) / 2, wr.right - wr.left, H, owner, nullptr,
+                             GetModuleHandleW(nullptr), nullptr);
+    RECT cr;
+    GetClientRect(w, &cr);
+    auto add = [&](const wchar_t* cls, const wchar_t* t, DWORD st, int x, int y, int cw, int h, int id, HFONT f) {
+        HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | st, x, y, cw, h, w, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
+        return c;
+    };
+    int y = 18;
+    add(L"STATIC", head, SS_CENTER, 36, y, tw, head_h, 0, big);
+    y += head_h + 14;
+    add(L"STATIC", text.c_str(), 0, 36, y, tw, text_h, 0, body);
+    y += text_h;
+    HWND ck = hide ? add(L"BUTTON", hide, BS_AUTOCHECKBOX | WS_TABSTOP, 36, y + 8, tw, 26, 100, body) : nullptr;
+    const BOOL dark = g_dark;
+    DwmSetWindowAttribute(w, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    if (ck) SetWindowTheme(ck, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    add(L"BUTTON", L"OK", (g_dark ? BS_OWNERDRAW : BS_DEFPUSHBUTTON) | WS_TABSTOP, (cr.right - 110) / 2, cr.bottom - 50, 110, 34, IDOK, body);
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(w, SW_SHOW);
+    bool hidden = false;
+    MSG m;
+    while (IsWindow(w) && GetMessageW(&m, nullptr, 0, 0)) {
+        if (ck && IsWindow(ck)) hidden = SendMessageW(ck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        if (!IsDialogMessageW(w, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+    if (owner) { EnableWindow(owner, TRUE); SetForegroundWindow(owner); }
+    return hidden;
+}
+
 // ---------------------------------------------------------------- Fenster
 HWND g_title, g_status, g_progress;
 HWND g_tile_name[3], g_tile_state[3], g_tile_btn[3];
 HWND g_btn_settings, g_btn_saves, g_btn_report, g_btn_about;
 std::vector<HWND> g_main_ctl, g_set_ctl;
-constexpr int SET_TABS = 4;                // Einstellungen: Grafik, Spielen, Launcher, Deinstallieren
+constexpr int SET_TABS = 5;                // Einstellungen: Grafik, Spielen, Launcher, Deinstallieren, Modding (nur Hinweis)
+constexpr int MODDING_TAB = 4;
 std::vector<HWND> g_tab_ctl[SET_TABS];     // Steuerelemente je Tab
 HWND g_tab_btn[SET_TABS] = {};
 int g_set_tab = 0;
@@ -278,10 +377,8 @@ HWND g_tip;                    // Tooltips („?“, Zurücksetzen)
 HFONT g_font_icon;             // Segoe MDL2 Assets
 const int LATENCY_DEFAULT = 50;   // Standard der festen Latenz in ms
 HWND g_btn_uninst_game, g_btn_del_saves, g_btn_uninst_all, g_cb_theme, g_cb_lang;
-std::vector<HWND> g_test_ctl;
 std::vector<HWND> g_key_ctl;    // Seite "Tastenbelegung"
-HWND g_cb_wide, g_ck_wire, g_ck_mouse;
-HWND g_test_status, g_ck_test[3];
+HWND g_cb_wide, g_ck_wire, g_ck_mouse, g_ck_survival;
 void fill_uninstall_list();
 bool g_xbrz_touched = false;   // xBRZ von Hand umgeschaltet
 HFONT g_font, g_font_big, g_font_tile;
@@ -304,7 +401,7 @@ void refresh_tiles() {
         const wchar_t* state;
         const wchar_t* btn;
         bool enable = !g_busy;
-        if (!g.supported) { state = T(L"Bald verfügbar", L"Coming soon"); btn = L"–"; enable = false; }
+        if (!g.supported) { state = T(L"In Arbeit", L"In progress"); btn = T(L"Gesperrt", L"Locked"); enable = false; }
         else if (game_ready(i)) { state = T(L"Bereit", L"Ready"); btn = T(L"▶  Spielen", L"▶  Play"); }
         else { state = T(L"Noch nicht installiert", L"Not installed yet"); btn = T(L"ISO hinzufügen", L"Add ISO"); }
         SetWindowTextW(g_tile_state[i], state);
@@ -318,7 +415,7 @@ void refresh_tiles() {
 extern bool g_settings_page;
 
 // ---------------------------------------------------------------- Einstellungen (settings.ini, liest die Spiel-.exe)
-const char* RENDERER_KEYS[] = {"soft", "d3d11", "vulkan", "warp"};
+const char* RENDERER_KEYS[] = {"soft", "d3d11", "warp"};   // Reihenfolge wie die Auswahl (kein Vulkan)
 const int SCALES[] = {1, 2, 3, 4, 6, 8};
 const int FPS[] = {30, 60, 120, 240};
 const char* const WIDE_KEYS[] = {"off", "16:9", "21:9", "32:9"};   // Breitbild, settings.ini widescreen=
@@ -380,6 +477,7 @@ void load_settings_ui() {
     auto sel = [](HWND cb, int idx) { SendMessageW(cb, CB_SETCURSEL, idx, 0); };
     int r = 1;   // ohne Eintrag: Direct3D 11 (Standard)
     if (u8(m[L"renderer"]) == "soft") r = 0;
+    else if (u8(m[L"renderer"]) == "warp") r = 2;
     sel(g_cb_renderer, r);
     const int sc = _wtoi(m[L"scale"].c_str());
     int si = 1;
@@ -393,7 +491,8 @@ void load_settings_ui() {
     for (int i = 0; i < 4; i++) if (u8(m[L"widescreen"]) == WIDE_KEYS[i]) wi = i;
     sel(g_cb_wide, wi);
     SendMessageW(g_ck_wire, BM_SETCHECK, m[L"wireframe"] == L"on", 0);
-    SendMessageW(g_ck_mouse, BM_SETCHECK, m[L"mouse"] == L"on", 0);   // ohne Eintrag: aus
+    SendMessageW(g_ck_mouse, BM_SETCHECK, m[L"mouse"] == L"on", 0);
+    SendMessageW(g_ck_survival, BM_SETCHECK, m[L"survival"] == L"on", 0);   // ohne Eintrag: aus
     SendMessageW(g_ck_xbrz, BM_SETCHECK, m[L"xbrz"] == L"on", 0);   // xBRZ nur von Hand, Stufe folgt der Auflösung
     // Feste Latenz Taste->Bild, 50..500 ms: Runtime verzögert Tasten auf diesen Mittelwert (nie künstlich länger als nötig)
     // leer = Standard (Feld zeigt grau 50)
@@ -426,6 +525,7 @@ void save_settings_ui() {
       << "widescreen = " << WIDE_KEYS[std::max(cur(g_cb_wide), 0)] << "\n"
       << "wireframe = " << (ck(g_ck_wire) ? "on" : "off") << "\n"
       << "mouse = " << (ck(g_ck_mouse) ? "on" : "off") << "\n"
+      << "survival = " << (ck(g_ck_survival) ? "on" : "off") << "\n"
       << "xbrz = " << (ck(g_ck_xbrz) ? "on" : "off") << "\n"
       << "latency = " << (ck(g_ck_latency) ? "on" : "off") << "\n"
       << "audio_exclusive = " << (ck(g_ck_excl) ? "on" : "off") << "\n"
@@ -456,7 +556,6 @@ void show_page(bool settings) {
     InvalidateRect(g_wnd, nullptr, TRUE);
     for (HWND h : g_main_ctl) ShowWindow(h, settings ? SW_HIDE : SW_SHOW);
     show_set_controls(settings);
-    for (HWND h : g_test_ctl) ShowWindow(h, SW_HIDE);
     for (HWND h : g_key_ctl) ShowWindow(h, SW_HIDE);
     if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, settings, 0);   // „?“ liegt über einer Kachel
     if (settings) {
@@ -468,11 +567,6 @@ void show_page(bool settings) {
         SendMessageW(g_ck_unknown, BM_SETCHECK, g_state[L"unknown_version"] == L"1", 0);
     }
 }
-
-void alpha_expired_box();
-// Testszenario (launcher.ini): leer = echt, sonst expired / tamper
-std::wstring alpha_test_mode();
-const char* alpha_test_arg();
 
 // ---------------------------------------------------------------- Bauen
 // Prozess starten, Ausgabe ins Bau-Log. PATH nur llvm-mingw, CMake, System (kein MSYS-sh)
@@ -722,16 +816,11 @@ void play(int gi) {
         pick_iso();
         return;
     }
-    if (alpha::check(alpha_test_arg()).state == alpha::State::Expired) {   // T90 Fall A
-        alpha_expired_box();
-        return;
-    }
     write_default_settings();
     const fs::path runlog = L.data / L"work" / (std::wstring(GAMES[gi].key) + L"-run.log");
     fs::rename(runlog, fs::path(runlog).replace_extension(L".prev.log"), ec);   // Absturz von vorhin nicht überschreiben
     std::wstring cl = q(game_exe(gi)) + L" --iso " + q(iso) + L" --settings " + q(settings_path()) + L" --save-dir " + q(L.saves) + L" --log " +
                       q(L.data / L"work" / (std::wstring(GAMES[gi].key) + L"-run.log"));
-    if (!alpha_test_mode().empty()) cl += L" --alpha-test " + alpha_test_mode();   // Testszenario
     if (is_elf(dumped_eboot(gi))) cl += L" --eboot " + q(dumped_eboot(gi));   // Programm aus PPSSPP
     // ohne Konsole; Ausgabe in work\<spiel>-start.txt, bei Fehler in <5 s zeigt sie der Launcher
     const fs::path outp = L.data / L"work" / (std::wstring(GAMES[gi].key) + L"-start.txt");
@@ -828,9 +917,6 @@ std::string system_info() {
     for (int i = 0; i < 3; i++)
         if (game_ready(i)) t += std::wstring(GAMES[i].title) + L": gebaut mit " + g_state[std::wstring(L"built_") + GAMES[i].key] + L", Fassung " +
                               g_state[std::wstring(L"toml_") + GAMES[i].key] + L"\r\n";
-    const alpha::Result ar = alpha::check(nullptr, 1500);
-    t += L"Alpha: Zustand " + std::to_wstring((int)ar.state) + L", Ablauf " + std::to_wstring(ar.expires) + L", Zeitserver " +
-         std::to_wstring(ar.real) + L", PC-Uhr " + std::to_wstring(ar.local) + L"\r\n";
     return u8(t);
 }
 
@@ -1226,22 +1312,8 @@ bool uninstall_all() {
 
 void show_disclaimer(bool on_start) {
     if (on_start && g_state[L"disclaimer_hide"] == L"1") return;
-    TASKDIALOGCONFIG tc = {sizeof tc};
-    tc.hwndParent = g_wnd;
-    tc.hInstance = GetModuleHandleW(nullptr);
-    tc.dwFlags = TDF_USE_HICON_MAIN | TDF_POSITION_RELATIVE_TO_WINDOW;
-    tc.dwCommonButtons = TDCBF_OK_BUTTON;
-    tc.pszWindowTitle = L"DIVA PSP Recomp";
-    tc.hMainIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_WARNING_), IMAGE_ICON, 32, 32, 0);
-    tc.pszMainInstruction = DISCLAIMER_TITLE;
-    tc.pszContent = DISCLAIMER_TEXT;
-    if (on_start) tc.pszVerificationText = T(L"Nicht erneut anzeigen", L"Don't show again");
-    BOOL hide = FALSE;
-    // TaskDialog braucht Common Controls 6, sonst einfache Meldung
-    using Fn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
-    if (!fn || FAILED(fn(&tc, nullptr, nullptr, &hide)))
-        msg(std::wstring(DISCLAIMER_TITLE) + L"\n\n" + DISCLAIMER_TEXT, L"DIVA PSP Recomp", IDI_WARNING_);
+    const bool hide = notice(g_wnd, L"DIVA PSP Recomp", DISCLAIMER_TITLE, DISCLAIMER_TEXT,
+                             on_start ? T(L"Nicht erneut anzeigen", L"Don't show again") : nullptr);
     if (on_start && hide) { g_state[L"disclaimer_hide"] = L"1"; save_state(); }
 }
 
@@ -1273,28 +1345,6 @@ void apply_theme() {
     g_img_loading = g_img_dark[k][3];
     g_img_warning = g_img_dark[k][4];
     RedrawWindow(g_wnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
-}
-
-// ---------------------------------------------------------------- Alpha-Testphase (T90)
-std::wstring fmt_ymd(int d) {
-    if (!d) return L"–";
-    wchar_t b[16];
-    swprintf(b, 16, L"%02d.%02d.%04d", d % 100, d / 100 % 100, d / 10000);
-    return b;
-}
-std::wstring fmt_time(long long t) {
-    if (!t) return T(L"nicht erreichbar", L"not reachable");
-    const time_t tt = (time_t)t;
-    tm l;
-    localtime_s(&l, &tt);
-    wchar_t b[32];
-    wcsftime(b, 32, L"%d.%m.%Y %H:%M", &l);
-    return b;
-}
-void alpha_expired_box() {
-    msg(T(L"Die Alpha-Testphase für diese Version ist beendet.\n\nDanke fürs Testen! Bald wird der erste offizielle Release veröffentlicht.",
-          L"The alpha test phase for this version has ended.\n\nThanks for testing! The first official release will be published soon."),
-        T(L"Alpha-Testphase beendet", L"Alpha test phase ended"), IDI_WARNING_);
 }
 
 // ---- Seite „Tastenbelegung“: je PSP-Knopf zwei Tastatur-Tasten (Klick, dann Taste drücken) und eine Controller-Taste
@@ -1383,8 +1433,8 @@ bool key_capture(const MSG& m) {
         g_kv[row][col] = 0;
         key_status(T(L"Taste entfernt.", L"Key removed."));
     } else if (vk >= VK_F1 && vk <= VK_F24) {
-        key_status(T(L"F-Tasten sind für das Spielfenster reserviert (F1 Cheats, F3 Leistung, F11 Vollbild).",
-                     L"F keys are reserved for the game window (F1 cheats, F3 performance, F11 fullscreen)."));
+        key_status(T(L"F-Tasten sind für das Spielfenster reserviert (F3 Leistung, F11 Vollbild).",
+                     L"F keys are reserved for the game window (F3 performance, F11 fullscreen)."));
     } else if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS) {
         key_status(T(L"Diese Taste geht nicht.", L"This key cannot be used."));
     } else {
@@ -1414,6 +1464,16 @@ void show_key_page(bool on) {
     }
 }
 
+// Tab Modding: nur ein Hinweis, kein Inhalt
+void modding_notice() {
+    notice(g_wnd, L"Modding", T(L"IN ARBEIT", L"IN PROGRESS"),
+           T(L"Dieses Feature ist noch in Arbeit.\n\nGeplant sind Charting sowie der Export von Modellen und Texturen mit "
+             L"Unterstützung für MMD und Blender.\n\nDas ist eine Absicht, kein festes Versprechen.",
+             L"This feature is still in progress.\n\nPlanned are charting and exporting models and textures with "
+             L"support for MMD and Blender.\n\nThis is a plan, not a firm promise."),
+           nullptr);
+}
+
 // Wireframe angehakt: Warnung, bis "Nicht mehr anzeigen" gewählt wurde
 void wire_notice() {
     if (g_state[L"wire_notice_hide"] == L"1") return;
@@ -1423,56 +1483,8 @@ void wire_notice() {
                             L"In wireframe mode the 3D models are drawn as grid lines only, so they are see-through.\n\n"
                             L"This also makes Miku's underwear visible.\n\n"
                             L"Menus, text, pictures and notes stay normal, the game stays playable. Direct3D 11 only.");
-    TASKDIALOGCONFIG tc = {sizeof tc};
-    tc.hwndParent = g_wnd;
-    tc.hInstance = GetModuleHandleW(nullptr);
-    tc.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW;
-    tc.dwCommonButtons = TDCBF_OK_BUTTON;
-    tc.pszWindowTitle = T(L"Achtung", L"Attention");
-    tc.pszMainIcon = TD_WARNING_ICON;
-    tc.pszMainInstruction = T(L"ACHTUNG", L"WARNING");
-    tc.pszContent = text;
-    tc.pszVerificationText = T(L"Nicht mehr anzeigen", L"Don't show again");
-    BOOL hide = FALSE;
-    using Fn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
-    if (!fn || FAILED(fn(&tc, nullptr, nullptr, &hide))) msg(text, T(L"Achtung", L"Attention"), IDI_WARNING_);
+    const bool hide = notice(g_wnd, T(L"Achtung", L"Attention"), T(L"ACHTUNG", L"WARNING"), text, T(L"Nicht mehr anzeigen", L"Don't show again"));
     if (hide) { g_state[L"wire_notice_hide"] = L"1"; save_state(); }
-}
-
-void show_test_page(bool on) {
-    show_set_controls(!on);
-    for (HWND h : g_test_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
-    if (!on) return;
-    const std::wstring m = alpha_test_mode();
-    const int cur = m == L"expired" ? 1 : m == L"tamper" ? 2 : 0;
-    for (int i = 0; i < 3; i++) SendMessageW(g_ck_test[i], BM_SETCHECK, i == cur ? BST_CHECKED : BST_UNCHECKED, 0);
-    SetWindowTextW(g_test_status, T(L"Prüfe die echte Zeit (Zeitserver) …", L"Checking the real time (time server) …"));
-    UpdateWindow(g_test_status);
-    const alpha::Result ar = alpha::check(nullptr);
-    const wchar_t* st = ar.state == alpha::State::NoLimit ? T(L"kein Ablauf (kein Alpha-Build)", L"no expiry (not an alpha build)")
-                        : ar.state == alpha::State::Ok     ? T(L"gültig", L"valid")
-                        : ar.state == alpha::State::Expired ? T(L"abgelaufen (Fall A)", L"expired (case A)")
-                                                            : T(L"Uhr manipuliert (Fall B)", L"clock tampered (case B)");
-    SetWindowTextW(g_test_status, (T(L"Alpha gültig bis: ", L"Alpha valid until: ") + fmt_ymd(ar.expires) + T(L"   (Build vom ", L"   (build from ") +
-                                   fmt_ymd(ar.release) + L")\n" + T(L"Echte Zeit (Zeitserver): ", L"Real time (time server): ") + fmt_time(ar.real) +
-                                   T(L"\nPC-Uhr: ", L"\nPC clock: ") + fmt_time(ar.local) + T(L"\nZustand jetzt: ", L"\nState now: ") + st).c_str());
-}
-
-std::wstring alpha_test_mode() { return g_state[L"alpha_test"]; }
-const char* alpha_test_arg() {
-    static std::string m;
-    m = u8(alpha_test_mode());
-    return m.c_str();
-}
-
-// Testszenario speichern, gilt bis wieder "Aktuell"
-void save_test() {
-    static const wchar_t* modes[] = {L"", L"expired", L"tamper"};
-    int sc = 0;
-    for (int i = 0; i < 3; i++) if (SendMessageW(g_ck_test[i], BM_GETCHECK, 0, 0) == BST_CHECKED) sc = i;
-    if (sc) g_state[L"alpha_test"] = modes[sc]; else g_state.erase(L"alpha_test");
-    save_state();
 }
 
 // ---------------------------------------------------------------- Updater (T87)
@@ -1932,12 +1944,11 @@ HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, i
 }
 
 enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
-       ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_TESTS, ID_TEST_A, ID_TEST_B, ID_TEST_C,
-       ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
-       ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_TAB_A = 850, ID_KEY_A = 1000, ID_PAD_A = 1100 };
+       ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
+       ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_OPEN_DIR, ID_HINTS, ID_SURVIVAL, ID_SURVIVAL_LABEL, ID_TAB_A = 850, ID_KEY_A = 1000, ID_PAD_A = 1100 };
 
-// Alpha: eine Kachel (1st) in der Mitte der drei Plätze des Hauptprojekts
-constexpr int TILE_X = 270;
+// Kacheln 1st, 2nd, Extend nebeneinander (2nd und Extend gesperrt: in Arbeit)
+inline int tile_x(int i) { return 30 + i * 240; }
 
 // Steuerelemente anlegen (auch nach Sprachwechsel, vorher destroy_ui)
 void build_ui() {
@@ -1950,8 +1961,8 @@ void build_ui() {
     }
     const std::wstring title = L"DIVA PSP Recomp   " + std::wstring(VERSION);
     g_title = mk(L"STATIC", title.c_str(), WS_VISIBLE, 30, 20, 700, 40, 0, g_font_big, nullptr);
-    for (int i = 0; i < 1; i++) {   // Alpha: nur 1st, Kachel in der Mitte
-        const int x = TILE_X;
+    for (int i = 0; i < 3; i++) {
+        const int x = tile_x(i);
         mk(L"BUTTON", L"", BS_GROUPBOX | WS_VISIBLE, x, 74, 220, 236, 0, g_font, &g_main_ctl);
         g_tile_name[i] = mk(L"STATIC", GAMES[i].title, WS_VISIBLE | SS_CENTER, x + 10, 170, 200, 28, 0, g_font_tile, &g_main_ctl);
         if (GAMES[i].supported) g_tile_state[i] = mk(L"STATIC", L"", WS_VISIBLE | SS_CENTER, x + 10, 204, 200, 24, 0, g_font, &g_main_ctl);
@@ -1964,18 +1975,17 @@ void build_ui() {
     g_btn_settings = mk(L"BUTTON", T(L"Einstellungen", L"Settings"), WS_VISIBLE | WS_TABSTOP, 30, 444, 130, 36, ID_SETTINGS, g_font, &g_main_ctl);
     g_btn_report = mk(L"BUTTON", T(L"Fehler melden", L"Report a bug"), WS_VISIBLE | WS_TABSTOP, 600, 444, 130, 36, ID_REPORT, g_font, &g_main_ctl);
 
-    // Seite Einstellungen: Tabs (Grafik, Spielen, Launcher, Deinstallieren), darunter Speichern/Zurück.
+    // Seite Einstellungen: Tabs (Grafik, Spielen, Launcher, Deinstallieren, Modding), darunter Speichern/Zurück.
     // g_set_ctl = immer sichtbar auf der Seite, g_tab_ctl[i] = nur im Tab i (show_set_controls).
     {
-        const wchar_t* names[SET_TABS] = {T(L"Grafik", L"Graphics"), T(L"Spielen", L"Gameplay"), L"Launcher", T(L"Deinstallieren", L"Uninstall")};
+        const wchar_t* names[SET_TABS] = {T(L"Grafik", L"Graphics"), T(L"Spielen", L"Gameplay"), L"Launcher", T(L"Deinstallieren", L"Uninstall"), L"Modding"};
         for (int i = 0; i < SET_TABS; i++)
             g_tab_btn[i] = mk(L"BUTTON", names[i], WS_TABSTOP | BS_OWNERDRAW, 30 + i * 116, 72, 116, 34, ID_TAB_A + i, g_font, &g_set_ctl);
     }
     // --- Tab Grafik
     std::vector<HWND>* const tg = &g_tab_ctl[0];
-    // "(bald)": Liste lässt sich aufklappen, die Auswahl springt aber zurück (ID_SOON_*); Vulkan im Renderer ebenso
-    const wchar_t* renderers[] = {T(L"Software (CPU, GDI)", L"Software (CPU, GDI)"), T(L"Direct3D 11 (Grafikkarte)", L"Direct3D 11 (graphics card)"),
-                                  T(L"Vulkan (bald)", L"Vulkan (soon)")};
+    const wchar_t* renderers[] = {T(L"CPU (Software)", L"CPU (software)"), T(L"Direct3D 11 (Grafikkarte)", L"Direct3D 11 (graphics card)"),
+                                  T(L"Direct3D 11 WARP (ohne Grafikkarte)", L"Direct3D 11 WARP (no graphics card)")};
     g_cb_renderer = mk_combo(L"Renderer", 130, renderers, 3, ID_SOON_R, tg);
     const wchar_t* scales[] = {L"1×  480×272 (Original)", L"2×  960×544", L"3×  1440×816", L"4×  1920×1088 (1080p)", L"6×  2880×1632 (1440p)",
                                L"8×  3840×2176 (4K)"};
@@ -2007,7 +2017,11 @@ void build_ui() {
     g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 202, 18, 24, ID_EXCL, g_font, tp);
     mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 62, 204, 600, 24,
        ID_EXCL_LABEL, g_font, tp);
-    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 40, 246, 230, 30, ID_KEYS, g_font, tp);
+    // Überlebensmodus (Cheat): Lebensbalken sinkt nicht
+    g_ck_survival = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 238, 18, 24, ID_SURVIVAL, g_font, tp);
+    mk(L"STATIC", T(L"Überlebensmodus (Lebensbalken sinkt nicht)", L"Survival mode (life bar never drops)"), SS_NOTIFY, 62, 240, 600, 24,
+       ID_SURVIVAL_LABEL, g_font, tp);
+    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 40, 282, 230, 30, ID_KEYS, g_font, tp);
 
     // --- Tab Launcher
     std::vector<HWND>* const tl = &g_tab_ctl[2];
@@ -2018,8 +2032,9 @@ void build_ui() {
     g_ck_unknown = mk(L"BUTTON", L"", BS_CHECKBOX | WS_TABSTOP, 40, 212, 18, 24, ID_UNKNOWN, g_font, tl);
     mk(L"STATIC", T(L"Unbekannte Fassung trotzdem bauen (auf eigenes Risiko)", L"Build an unknown version anyway (at your own risk)"),
        SS_NOTIFY, 62, 214, 660, 24, ID_UNKNOWN_LABEL, g_font, tl);
-    // Testseite nur im Entwickler-Build
-    if (!is_installed()) mk(L"BUTTON", L"Tests …", WS_TABSTOP, 40, 256, 230, 30, ID_TESTS, g_font, tl);
+    mk(L"BUTTON", T(L"Installationsordner öffnen", L"Open install folder"), WS_TABSTOP, 40, 252, 260, 30, ID_OPEN_DIR, g_font, tl);
+    g_btn_saves = mk(L"BUTTON", T(L"Spielstand-Ordner öffnen", L"Open save data folder"), WS_TABSTOP, 310, 252, 260, 30, ID_SAVES, g_font, tl);
+    mk(L"BUTTON", T(L"Ausgeblendete Hinweise wieder anzeigen", L"Show hidden notices again"), WS_TABSTOP, 40, 292, 530, 30, ID_HINTS, g_font, tl);
 
     // --- Tab Deinstallieren
     std::vector<HWND>* const tu = &g_tab_ctl[3];
@@ -2059,22 +2074,6 @@ void build_ui() {
     mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_KEY_BACK, g_font, &g_key_ctl);
     mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 390, 450, 160, 36, ID_KEY_RESET, g_font, &g_key_ctl);
 
-    // Seite Tests (T90)
-    mk(L"STATIC", T(L"Tests: Alpha-Testphase", L"Tests: alpha test phase"), 0, 30, 75, 600, 30, 0, g_font_tile, &g_test_ctl);
-    g_test_status = mk(L"STATIC", L"", 0, 40, 112, 690, 92, 0, g_font, &g_test_ctl);
-    const wchar_t* tests[] = {T(L"Aktueller Zustand (echte Prüfung)", L"Current state (real check)"),
-                              T(L"Testphase abgelaufen (Fall A: Ende-Fenster)", L"Test phase expired (case A: end window)"),
-                              T(L"Ablaufdatum / Uhr umgeändert (Fall B: Grafikfehler)", L"Expiry date / clock changed (case B: graphics error)")};
-    for (int i = 0; i < 3; i++) {
-        g_ck_test[i] = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 222 + i * 34, 18, 24, ID_TEST_A + i, g_font, &g_test_ctl);
-        mk(L"STATIC", tests[i], SS_NOTIFY, 62, 224 + i * 34, 600, 24, ID_TEST_A + i + 100, g_font, &g_test_ctl);
-    }
-    SendMessageW(g_ck_test[0], BM_SETCHECK, BST_CHECKED, 0);
-    mk(L"STATIC", T(L"Gespeicherter Fall gilt beim Start des Launchers und bei \"Spielen\", bis wieder \"Aktuell\" gewählt ist.",
-                    L"The saved case applies when the launcher starts and on \"Play\" until \"Current\" is selected again."),
-       0, 40, 330, 690, 24, 0, g_font, &g_test_ctl);
-    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_TEST_RUN, g_font, &g_test_ctl);
-    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_TEST_BACK, g_font, &g_test_ctl);
     refresh_tiles();
 }
 
@@ -2085,7 +2084,6 @@ void destroy_ui() {
     g_main_ctl.clear();
     g_set_ctl.clear();
     for (auto& t : g_tab_ctl) t.clear();
-    g_test_ctl.clear();
     g_key_ctl.clear();
 }
 
@@ -2095,16 +2093,16 @@ void paint(HDC dc) {
     Gdiplus::Graphics g(dc);
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     if (!g_settings_page) {
-        for (int i = 0; i < 1; i++) {   // Alpha: nur 1st
+        for (int i = 0; i < 3; i++) {
             if (!g_img_game[i]) continue;
-            const int x = TILE_X + 110 - 40;
+            const int x = tile_x(i) + 110 - 40;
             if (GAMES[i].supported) g.DrawImage(g_img_game[i], x, 92, 80, 80);
             else {   // noch nicht verfügbar: blass
                 Gdiplus::ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, 0.3f, 0}, {0, 0, 0, 0, 1}}};
                 Gdiplus::ImageAttributes ia;
                 ia.SetColorMatrix(&cm);
                 g.DrawImage(g_img_game[i], Gdiplus::Rect(x, 92, 80, 80), 0, 0, 64, 64, Gdiplus::UnitPixel, &ia);
-                if (g_img_warning) g.DrawImage(g_img_warning, TILE_X + 52, 204, 22, 22);
+                if (g_img_warning) g.DrawImage(g_img_warning, tile_x(i) + 52, 204, 22, 22);
             }
         }
         if (g_busy && g_img_loading) g.DrawImage(g_img_loading, 30, 326, 30, 30);
@@ -2197,7 +2195,8 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         if (id >= ID_TILE && id < ID_TILE + 3) {
             const int gi = id - ID_TILE;
             if (game_ready(gi)) play(gi); else pick_iso();
-        } else if (id >= ID_TAB_A && id < ID_TAB_A + SET_TABS) set_tab(id - ID_TAB_A);
+        } else if (id == ID_TAB_A + MODDING_TAB) modding_notice();
+        else if (id >= ID_TAB_A && id < ID_TAB_A + SET_TABS) set_tab(id - ID_TAB_A);
         else if (id == ID_SETTINGS) show_page(true);
         else if (id == ID_BACK) show_page(false);
         else if (id == ID_SAVE) { save_settings_ui(); show_page(false); SetWindowTextW(g_status, T(L"Einstellungen gespeichert.", L"Settings saved.")); }
@@ -2232,16 +2231,14 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             SendMessageW(g_ck_xbrz, BM_SETCHECK, SendMessageW(g_ck_xbrz, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
             SendMessageW(g_wnd, WM_COMMAND, MAKEWPARAM(ID_XBRZ, BN_CLICKED), (LPARAM)g_ck_xbrz);
         }
-        else if (id == ID_SOON_R && HIWORD(wp) == CBN_SELCHANGE && SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0) == 2)
-            SendMessageW((HWND)lp, CB_SETCURSEL, 1, 0);   // Vulkan (bald): zurück auf Direct3D 11
         else if (id == ID_UNKNOWN || (id == ID_UNKNOWN_LABEL && HIWORD(wp) == STN_CLICKED)) {   // Bastler-Schalter
             const bool on = g_state[L"unknown_version"] != L"1" && risk_dialog();
             if (on) g_state[L"unknown_version"] = L"1"; else g_state.erase(L"unknown_version");
             save_state();
             SendMessageW(g_ck_unknown, BM_SETCHECK, on, 0);
         }
-        else if ((id == ID_EXCL_LABEL || id == ID_FULL_LABEL || id == ID_MOUSE_LABEL || id == ID_WIRE_LABEL) && HIWORD(wp) == STN_CLICKED) {   // Text klickbar
-            HWND c = id == ID_EXCL_LABEL ? g_ck_excl : id == ID_FULL_LABEL ? g_ck_full : id == ID_MOUSE_LABEL ? g_ck_mouse : g_ck_wire;
+        else if ((id == ID_EXCL_LABEL || id == ID_FULL_LABEL || id == ID_MOUSE_LABEL || id == ID_WIRE_LABEL || id == ID_SURVIVAL_LABEL) && HIWORD(wp) == STN_CLICKED) {   // Text klickbar
+            HWND c = id == ID_EXCL_LABEL ? g_ck_excl : id == ID_FULL_LABEL ? g_ck_full : id == ID_MOUSE_LABEL ? g_ck_mouse : id == ID_SURVIVAL_LABEL ? g_ck_survival : g_ck_wire;
             SendMessageW(c, BM_SETCHECK, SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
             if (c == g_ck_wire && SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED) wire_notice();
         }
@@ -2261,16 +2258,16 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             key_status(note);
             key_refresh();
         }
-        else if (id == ID_TESTS) show_test_page(true);
-        else if (id == ID_TEST_BACK) show_test_page(false);
-        else if (id == ID_TEST_RUN) { save_test(); show_test_page(false); SetWindowTextW(g_status, T(L"Testszenario gespeichert.", L"Test scenario saved.")); }
-        else if ((id >= ID_TEST_A && id <= ID_TEST_C) || (id >= ID_TEST_A + 100 && id <= ID_TEST_C + 100)) {   // nur ein Szenario
-            const int k = (id >= ID_TEST_A + 100 ? id - 100 : id) - ID_TEST_A;
-            for (int i = 0; i < 3; i++) SendMessageW(g_ck_test[i], BM_SETCHECK, i == k ? BST_CHECKED : BST_UNCHECKED, 0);
-        }
         else if (id == ID_UNINST_GAME) uninstall_game();
         else if (id == ID_DEL_SAVES) delete_saves();
         else if (id == ID_UNINST_ALL) uninstall_all();
+        else if (id == ID_OPEN_DIR) ShellExecuteW(w, L"open", L.data.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        else if (id == ID_HINTS) {   // alle "Nicht mehr anzeigen" zurücknehmen
+            for (const wchar_t* k : {L"disclaimer_hide", L"wire_notice_hide"}) g_state.erase(k);
+            save_state();
+            notice(g_wnd, L"Launcher", T(L"Hinweise", L"Notices"), T(L"Alle ausgeblendeten Hinweise werden wieder angezeigt.",
+                                                                     L"All hidden notices will be shown again."), nullptr);
+        }
         else if (id == ID_SAVES) ShellExecuteW(w, L"open", L.saves.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         else if (id == ID_REPORT) report_bug();
         else if (id == ID_ABOUT) about();
@@ -2371,7 +2368,6 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE:   // beim Schließen speichern
         if (g_settings_page) save_settings_ui();
-        if (IsWindowVisible(g_test_status)) save_test();
         break;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -2472,7 +2468,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         g_state[L"privacy_seen"] = L"1";
         save_state();
     }
-    if (alpha::check(alpha_test_arg()).state == alpha::State::Expired) alpha_expired_box();   // T90 Fall A
     rebuild_outdated();                                // veraltete Spiele
     update_check_async();                              // T87
     SetTimer(g_wnd, 1, 6u * 3600u * 1000u, nullptr);
