@@ -1,5 +1,5 @@
 # T41 launcher
-add_executable(diva_launcher WIN32 launcher.cpp ${CMAKE_SOURCE_DIR}/runtime/src/alpha_guard.cpp)
+add_executable(diva_launcher WIN32 launcher.cpp launcher.rc ${CMAKE_SOURCE_DIR}/runtime/src/alpha_guard.cpp)
 target_include_directories(diva_launcher PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/alpha_guard.cpp TARGET_DIRECTORY diva_launcher PROPERTIES COMPILE_DEFINITIONS
     "DIVA_ALPHA_EXPIRES_X=${DIVA_ALPHA_EXPIRES_X};DIVA_ALPHA_RELEASE_X=${DIVA_ALPHA_RELEASE_X}")

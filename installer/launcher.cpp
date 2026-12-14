@@ -265,6 +265,11 @@ HWND g_title, g_status, g_progress;
 HWND g_tile_name[3], g_tile_state[3], g_tile_btn[3];
 HWND g_btn_settings, g_btn_saves, g_btn_report, g_btn_about;
 std::vector<HWND> g_main_ctl, g_set_ctl;
+constexpr int SET_TABS = 4;                // Einstellungen: Grafik, Spielen, Launcher, Deinstallieren
+std::vector<HWND> g_tab_ctl[SET_TABS];     // Steuerelemente je Tab
+HWND g_tab_btn[SET_TABS] = {};
+int g_set_tab = 0;
+HFONT g_font_bold = nullptr;               // gewählter Tab
 HWND g_cb_renderer, g_cb_scale, g_cb_fps, g_ck_xbrz, g_cb_xbrz_lvl, g_ck_latency, g_ed_latency, g_btn_save, g_btn_back;
 HWND g_btn_lat_reset;          // Zurücksetzen der festen Latenz
 const wchar_t* g_lat_help = L"";   // Tooltip-Text zum „?“ (per Rückruf, kein Längenlimit)
@@ -431,11 +436,26 @@ void save_settings_ui() {
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
 }
 
+// Einstellungsseite zeigen/verbergen: Tab-Leiste, Speichern/Zurück und nur der Inhalt des gewählten Tabs
+void show_set_controls(bool on) {
+    for (HWND h : g_set_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < SET_TABS; i++)
+        for (HWND h : g_tab_ctl[i]) ShowWindow(h, on && i == g_set_tab ? SW_SHOW : SW_HIDE);
+    InvalidateRect(g_wnd, nullptr, TRUE);
+}
+
+void set_tab(int i) {
+    g_set_tab = std::clamp(i, 0, SET_TABS - 1);
+    show_set_controls(true);
+    for (HWND b : g_tab_btn) InvalidateRect(b, nullptr, TRUE);
+    RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
 void show_page(bool settings) {
     g_settings_page = settings;
     InvalidateRect(g_wnd, nullptr, TRUE);
     for (HWND h : g_main_ctl) ShowWindow(h, settings ? SW_HIDE : SW_SHOW);
-    for (HWND h : g_set_ctl) ShowWindow(h, settings ? SW_SHOW : SW_HIDE);
+    show_set_controls(settings);
     for (HWND h : g_test_ctl) ShowWindow(h, SW_HIDE);
     for (HWND h : g_key_ctl) ShowWindow(h, SW_HIDE);
     if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, settings, 0);   // „?“ liegt über einer Kachel
@@ -1383,7 +1403,7 @@ bool key_capture(const MSG& m) {
 }
 
 void show_key_page(bool on) {
-    for (HWND h : g_set_ctl) ShowWindow(h, on ? SW_HIDE : SW_SHOW);
+    show_set_controls(!on);
     for (HWND h : g_key_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
     g_capture_row = -1;
     if (on) {
@@ -1421,7 +1441,7 @@ void wire_notice() {
 }
 
 void show_test_page(bool on) {
-    for (HWND h : g_set_ctl) ShowWindow(h, on ? SW_HIDE : SW_SHOW);
+    show_set_controls(!on);
     for (HWND h : g_test_ctl) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
     if (!on) return;
     const std::wstring m = alpha_test_mode();
@@ -1904,9 +1924,9 @@ HWND mk(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int 
     return c;
 }
 
-HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, int id) {
-    mk(L"STATIC", label, 0, 40, y + 4, 200, 24, 0, g_font, &g_set_ctl);
-    HWND cb = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 250, y, 420, 300, id, g_font, &g_set_ctl);
+HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, int id, std::vector<HWND>* page) {
+    mk(L"STATIC", label, 0, 40, y + 4, 200, 24, 0, g_font, page);
+    HWND cb = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 250, y, 420, 300, id, g_font, page);
     for (int i = 0; i < n; i++) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)items[i]);
     return cb;
 }
@@ -1914,7 +1934,10 @@ HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, i
 enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
        ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_TESTS, ID_TEST_A, ID_TEST_B, ID_TEST_C,
        ID_TEST_RUN, ID_TEST_BACK, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
-       ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_KEY_A = 1000, ID_PAD_A = 1100 };
+       ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_TAB_A = 850, ID_KEY_A = 1000, ID_PAD_A = 1100 };
+
+// Alpha: eine Kachel (1st) in der Mitte der drei Plätze des Hauptprojekts
+constexpr int TILE_X = 270;
 
 // Steuerelemente anlegen (auch nach Sprachwechsel, vorher destroy_ui)
 void build_ui() {
@@ -1923,11 +1946,12 @@ void build_ui() {
         g_font_big = CreateFontW(-28, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         g_font_tile = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         g_font_icon = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe MDL2 Assets");
+        g_font_bold = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     }
     const std::wstring title = L"DIVA PSP Recomp   " + std::wstring(VERSION);
     g_title = mk(L"STATIC", title.c_str(), WS_VISIBLE, 30, 20, 700, 40, 0, g_font_big, nullptr);
-    for (int i = 0; i < 1; i++) {   // Alpha: nur 1st
-        const int x = 270;
+    for (int i = 0; i < 1; i++) {   // Alpha: nur 1st, Kachel in der Mitte
+        const int x = TILE_X;
         mk(L"BUTTON", L"", BS_GROUPBOX | WS_VISIBLE, x, 74, 220, 236, 0, g_font, &g_main_ctl);
         g_tile_name[i] = mk(L"STATIC", GAMES[i].title, WS_VISIBLE | SS_CENTER, x + 10, 170, 200, 28, 0, g_font_tile, &g_main_ctl);
         if (GAMES[i].supported) g_tile_state[i] = mk(L"STATIC", L"", WS_VISIBLE | SS_CENTER, x + 10, 204, 200, 24, 0, g_font, &g_main_ctl);
@@ -1936,82 +1960,104 @@ void build_ui() {
     }
     g_status = mk(L"STATIC", T(L"Tipp: ISO-Datei einfach ins Fenster ziehen.", L"Tip: just drag the ISO file into this window."), WS_VISIBLE,
                   70, 326, 660, 44, 0, g_font, &g_main_ctl);
-    g_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | PBS_MARQUEE, 30, 374, 700, 14, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    g_btn_settings = mk(L"BUTTON", T(L"Einstellungen", L"Settings"), WS_VISIBLE | WS_TABSTOP, 200, 410, 170, 36, ID_SETTINGS, g_font, &g_main_ctl);
-    g_btn_report = mk(L"BUTTON", T(L"Fehler melden", L"Report a bug"), WS_VISIBLE | WS_TABSTOP, 390, 410, 170, 36, ID_REPORT, g_font, &g_main_ctl);
+    g_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | PBS_MARQUEE, 30, 400, 700, 14, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    g_btn_settings = mk(L"BUTTON", T(L"Einstellungen", L"Settings"), WS_VISIBLE | WS_TABSTOP, 30, 444, 130, 36, ID_SETTINGS, g_font, &g_main_ctl);
+    g_btn_report = mk(L"BUTTON", T(L"Fehler melden", L"Report a bug"), WS_VISIBLE | WS_TABSTOP, 600, 444, 130, 36, ID_REPORT, g_font, &g_main_ctl);
 
-    // Seite Einstellungen (wie im Hauptprojekt; Grafik kommt erst per Update)
-    mk(L"STATIC", T(L"Einstellungen (gelten für alle Spiele)", L"Settings (apply to all games)"), 0, 30, 75, 600, 30, 0, g_font_tile, &g_set_ctl);
+    // Seite Einstellungen: Tabs (Grafik, Spielen, Launcher, Deinstallieren), darunter Speichern/Zurück.
+    // g_set_ctl = immer sichtbar auf der Seite, g_tab_ctl[i] = nur im Tab i (show_set_controls).
+    {
+        const wchar_t* names[SET_TABS] = {T(L"Grafik", L"Graphics"), T(L"Spielen", L"Gameplay"), L"Launcher", T(L"Deinstallieren", L"Uninstall")};
+        for (int i = 0; i < SET_TABS; i++)
+            g_tab_btn[i] = mk(L"BUTTON", names[i], WS_TABSTOP | BS_OWNERDRAW, 30 + i * 116, 72, 116, 34, ID_TAB_A + i, g_font, &g_set_ctl);
+    }
+    // --- Tab Grafik
+    std::vector<HWND>* const tg = &g_tab_ctl[0];
     // "(bald)": Liste lässt sich aufklappen, die Auswahl springt aber zurück (ID_SOON_*); Vulkan im Renderer ebenso
     const wchar_t* renderers[] = {T(L"Software (CPU, GDI)", L"Software (CPU, GDI)"), T(L"Direct3D 11 (Grafikkarte)", L"Direct3D 11 (graphics card)"),
                                   T(L"Vulkan (bald)", L"Vulkan (soon)")};
-    g_cb_renderer = mk_combo(L"Renderer", 110, renderers, 3, ID_SOON_R);
+    g_cb_renderer = mk_combo(L"Renderer", 130, renderers, 3, ID_SOON_R, tg);
     const wchar_t* scales[] = {L"1×  480×272 (Original)", L"2×  960×544", L"3×  1440×816", L"4×  1920×1088 (1080p)", L"6×  2880×1632 (1440p)",
                                L"8×  3840×2176 (4K)"};
-    g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 142, scales, 6, ID_SOON_S);
+    g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 166, scales, 6, ID_SOON_S, tg);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
-    g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 174, fps_names, 4, ID_SOON_F);
+    g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 202, fps_names, 4, ID_SOON_F, tg);
     SetWindowPos(g_cb_fps, nullptr, 0, 0, 150, 300, SWP_NOMOVE | SWP_NOZORDER);
     // Breitbild rechts daneben: mehr 3D-Szene sichtbar, 2D bleibt unverzerrt (nur Direct3D 11)
-    mk(L"STATIC", T(L"Breitbild", L"Widescreen"), 0, 420, 178, 100, 24, 0, g_font, &g_set_ctl);
-    g_cb_wide = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 520, 174, 150, 300, 0, g_font, &g_set_ctl);
+    mk(L"STATIC", T(L"Breitbild", L"Widescreen"), 0, 420, 206, 100, 24, 0, g_font, tg);
+    g_cb_wide = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 520, 202, 150, 300, 0, g_font, tg);
     {
         const wchar_t* wide_names[] = {T(L"Aus (Original)", L"Off (original)"), L"16:9", L"21:9", L"32:9"};
         for (const wchar_t* t : wide_names) SendMessageW(g_cb_wide, CB_ADDSTRING, 0, (LPARAM)t);
     }
-    g_ck_xbrz = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 210, 18, 24, ID_XBRZ, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 212, 150, 24, ID_XBRZ_LABEL, g_font, &g_set_ctl);
+    g_ck_xbrz = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 248, 18, 24, ID_XBRZ, g_font, tg);
+    mk(L"STATIC", T(L"Texturfilter xBRZ", L"Texture filter xBRZ"), SS_NOTIFY, 62, 250, 186, 24, ID_XBRZ_LABEL, g_font, tg);
     // Fun-Modus: 3D als Gitterlinien (nur Direct3D 11), Warnung beim Anhaken
-    g_ck_wire = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 225, 210, 18, 24, ID_WIRE, g_font, &g_set_ctl);
-    mk(L"STATIC", L"Wireframe", SS_NOTIFY, 247, 212, 130, 24, ID_WIRE_LABEL, g_font, &g_set_ctl);
-    g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 210, 18, 24, ID_EXCL, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 417, 212, 310, 24,
-       ID_EXCL_LABEL, g_font, &g_set_ctl);
-    const wchar_t* themes[] = {T(L"Wie Windows", L"Like Windows"), T(L"Hell", L"Light"), T(L"Dunkel", L"Dark")};
-    g_cb_theme = mk_combo(T(L"Design (Launcher)", L"Theme (launcher)"), 238, themes, 3, ID_THEME);
-    const wchar_t* langs[] = {L"Deutsch", L"English"};
-    g_cb_lang = mk_combo(T(L"Sprache", L"Language"), 270, langs, 2, ID_LANG);
-    g_ck_unknown = mk(L"BUTTON", L"", BS_CHECKBOX | WS_TABSTOP, 40, 334, 18, 24, ID_UNKNOWN, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Unbekannte Fassung trotzdem bauen (auf eigenes Risiko)", L"Build an unknown version anyway (at your own risk)"),
-       SS_NOTIFY, 62, 336, 600, 24, ID_UNKNOWN_LABEL, g_font, &g_set_ctl);
-    g_ck_full = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 304, 18, 24, ID_FULL, g_font, &g_set_ctl);
-    mk(L"STATIC", T(L"Im Vollbild starten", L"Start in fullscreen"), SS_NOTIFY, 62, 306, 300, 24, ID_FULL_LABEL, g_font, &g_set_ctl);
+    g_ck_wire = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 284, 18, 24, ID_WIRE, g_font, tg);
+    mk(L"STATIC", L"Wireframe", SS_NOTIFY, 62, 286, 186, 24, ID_WIRE_LABEL, g_font, tg);
+
+    // --- Tab Spielen
+    std::vector<HWND>* const tp = &g_tab_ctl[1];
+    g_ck_full = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 130, 18, 24, ID_FULL, g_font, tp);
+    mk(L"STATIC", T(L"Im Vollbild starten", L"Start in fullscreen"), SS_NOTIFY, 62, 132, 600, 24, ID_FULL_LABEL, g_font, tp);
     // Maus: Linksklick = Kreis, Rechtsklick = Kreuz, Mausrad = Pfeil hoch/runter
-    g_ck_mouse = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 395, 304, 18, 24, ID_MOUSE, g_font, &g_set_ctl);
+    g_ck_mouse = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 166, 18, 24, ID_MOUSE, g_font, tp);
     mk(L"STATIC", T(L"Maus im Spiel (Links = Kreis, Rechts = Kreuz, Rad = hoch/runter)", L"Mouse in game (left = circle, right = cross, wheel = up/down)"),
-       SS_NOTIFY, 417, 306, 330, 24, ID_MOUSE_LABEL, g_font, &g_set_ctl);
-    g_btn_uninst_game = mk(L"BUTTON", T(L"Spiel deinstallieren", L"Uninstall game"), WS_TABSTOP, 40, 370, 220, 30, ID_UNINST_GAME, g_font, &g_set_ctl);
-    g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren", L"Uninstall everything"), WS_TABSTOP, 270, 370, 220, 30, ID_UNINST_ALL, g_font, &g_set_ctl);
-    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 500, 370, 230, 30, ID_KEYS, g_font, &g_set_ctl);
-    g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_SAVE, g_font, &g_set_ctl);
-    g_btn_back = mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 416, 160, 36, ID_BACK, g_font, &g_set_ctl);
+       SS_NOTIFY, 62, 168, 660, 24, ID_MOUSE_LABEL, g_font, tp);
+    g_ck_excl = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 202, 18, 24, ID_EXCL, g_font, tp);
+    mk(L"STATIC", T(L"Exklusiver Ton (andere Programme stumm)", L"Exclusive audio (mutes other apps)"), SS_NOTIFY, 62, 204, 600, 24,
+       ID_EXCL_LABEL, g_font, tp);
+    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 40, 246, 230, 30, ID_KEYS, g_font, tp);
+
+    // --- Tab Launcher
+    std::vector<HWND>* const tl = &g_tab_ctl[2];
+    const wchar_t* themes[] = {T(L"Wie Windows", L"Like Windows"), T(L"Hell", L"Light"), T(L"Dunkel", L"Dark")};
+    g_cb_theme = mk_combo(T(L"Design (Launcher)", L"Theme (launcher)"), 130, themes, 3, ID_THEME, tl);
+    const wchar_t* langs[] = {L"Deutsch", L"English"};
+    g_cb_lang = mk_combo(T(L"Sprache", L"Language"), 166, langs, 2, ID_LANG, tl);
+    g_ck_unknown = mk(L"BUTTON", L"", BS_CHECKBOX | WS_TABSTOP, 40, 212, 18, 24, ID_UNKNOWN, g_font, tl);
+    mk(L"STATIC", T(L"Unbekannte Fassung trotzdem bauen (auf eigenes Risiko)", L"Build an unknown version anyway (at your own risk)"),
+       SS_NOTIFY, 62, 214, 660, 24, ID_UNKNOWN_LABEL, g_font, tl);
     // Testseite nur im Entwickler-Build
-    if (!is_installed()) mk(L"BUTTON", L"Tests …", WS_TABSTOP, 570, 416, 160, 36, ID_TESTS, g_font, &g_set_ctl);
+    if (!is_installed()) mk(L"BUTTON", L"Tests …", WS_TABSTOP, 40, 256, 230, 30, ID_TESTS, g_font, tl);
+
+    // --- Tab Deinstallieren
+    std::vector<HWND>* const tu = &g_tab_ctl[3];
+    mk(L"STATIC", T(L"Das Spiel oder den ganzen Launcher entfernen. Du wirst vorher noch einmal gefragt.",
+                    L"Remove the game or the whole launcher. You will be asked again first."),
+       0, 40, 128, 690, 24, 0, g_font, tu);
+    g_btn_uninst_game = mk(L"BUTTON", T(L"Spiel deinstallieren …", L"Uninstall game …"), WS_TABSTOP, 40, 168, 220, 30, ID_UNINST_GAME, g_font, tu);
+    g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren", L"Uninstall everything"), WS_TABSTOP | BS_OWNERDRAW, 270, 168, 230, 30, ID_UNINST_ALL,
+                          g_font, tu);
+
+    // --- immer da
+    g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_SAVE, g_font, &g_set_ctl);
+    g_btn_back = mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_BACK, g_font, &g_set_ctl);
 
     // Seite Tastenbelegung
-    mk(L"STATIC", T(L"Tastenbelegung", L"Key bindings"), 0, 30, 70, 600, 26, 0, g_font_tile, &g_key_ctl);
-    mk(L"STATIC", T(L"PSP-Knopf", L"PSP button"), 0, 40, 96, 120, 22, 0, g_font, &g_key_ctl);
-    mk(L"STATIC", T(L"Taste 1", L"Key 1"), SS_CENTER, 170, 96, 150, 22, 0, g_font, &g_key_ctl);
-    mk(L"STATIC", T(L"Taste 2", L"Key 2"), SS_CENTER, 330, 96, 150, 22, 0, g_font, &g_key_ctl);
-    mk(L"STATIC", L"Controller", SS_CENTER, 490, 96, 220, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", T(L"Tastenbelegung (alle Spiele)", L"Key bindings (all games)"), 0, 30, 70, 600, 30, 0, g_font_tile, &g_key_ctl);
+    mk(L"STATIC", T(L"PSP-Knopf", L"PSP button"), 0, 40, 104, 120, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", T(L"Taste 1", L"Key 1"), SS_CENTER, 170, 104, 150, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", T(L"Taste 2", L"Key 2"), SS_CENTER, 330, 104, 150, 22, 0, g_font, &g_key_ctl);
+    mk(L"STATIC", L"Controller", SS_CENTER, 490, 104, 220, 22, 0, g_font, &g_key_ctl);
     {
         const wchar_t* pads_de[13] = {L"Steuerkreuz ↑", L"Steuerkreuz →", L"Steuerkreuz ↓", L"Steuerkreuz ←", L"Rechts (○ / B)", L"Unten (× / A)",
                                       L"Links (□ / X)", L"Oben (△ / Y)", L"Start / Options", L"Select / Back / Share", L"L1 / LB", L"R1 / RB", L"—"};
         const wchar_t* pads_en[13] = {L"D-pad ↑", L"D-pad →", L"D-pad ↓", L"D-pad ←", L"Right (○ / B)", L"Bottom (× / A)",
                                       L"Left (□ / X)", L"Top (△ / Y)", L"Start / Options", L"Select / Back / Share", L"L1 / LB", L"R1 / RB", L"—"};
         for (int i = 0; i < 12; i++) {
-            const int y = 118 + i * 23;
-            mk(L"STATIC", key_label(i), 0, 40, y + 2, 125, 20, 0, g_font, &g_key_ctl);
+            const int y = 128 + i * 25;
+            mk(L"STATIC", key_label(i), 0, 40, y + 3, 125, 22, 0, g_font, &g_key_ctl);
             for (int c = 0; c < 2; c++)
-                g_key_btn[i][c] = mk(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 170 + c * 160, y, 150, 22, ID_KEY_A + i * 2 + c, g_font, &g_key_ctl);
+                g_key_btn[i][c] = mk(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 170 + c * 160, y, 150, 24, ID_KEY_A + i * 2 + c, g_font, &g_key_ctl);
             g_key_pad[i] = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 490, y, 220, 400, ID_PAD_A + i, g_font, &g_key_ctl);
             for (const wchar_t* t : g_en ? pads_en : pads_de) SendMessageW(g_key_pad[i], CB_ADDSTRING, 0, (LPARAM)t);
         }
     }
-    g_key_status = mk(L"STATIC", L"", 0, 40, 394, 690, 20, 0, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_KEY_SAVE, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 416, 160, 36, ID_KEY_BACK, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 390, 416, 160, 36, ID_KEY_RESET, g_font, &g_key_ctl);
+    g_key_status = mk(L"STATIC", L"", 0, 40, 428, 690, 20, 0, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_KEY_SAVE, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_KEY_BACK, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 390, 450, 160, 36, ID_KEY_RESET, g_font, &g_key_ctl);
 
     // Seite Tests (T90)
     mk(L"STATIC", T(L"Tests: Alpha-Testphase", L"Tests: alpha test phase"), 0, 30, 75, 600, 30, 0, g_font_tile, &g_test_ctl);
@@ -2027,8 +2073,8 @@ void build_ui() {
     mk(L"STATIC", T(L"Gespeicherter Fall gilt beim Start des Launchers und bei \"Spielen\", bis wieder \"Aktuell\" gewählt ist.",
                     L"The saved case applies when the launcher starts and on \"Play\" until \"Current\" is selected again."),
        0, 40, 330, 690, 24, 0, g_font, &g_test_ctl);
-    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 416, 160, 36, ID_TEST_RUN, g_font, &g_test_ctl);
-    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 416, 160, 36, ID_TEST_BACK, g_font, &g_test_ctl);
+    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_TEST_RUN, g_font, &g_test_ctl);
+    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_TEST_BACK, g_font, &g_test_ctl);
     refresh_tiles();
 }
 
@@ -2038,6 +2084,7 @@ void destroy_ui() {
     if (g_tip) { DestroyWindow(g_tip); g_tip = nullptr; }   // Popup, kein Kind
     g_main_ctl.clear();
     g_set_ctl.clear();
+    for (auto& t : g_tab_ctl) t.clear();
     g_test_ctl.clear();
     g_key_ctl.clear();
 }
@@ -2048,26 +2095,52 @@ void paint(HDC dc) {
     Gdiplus::Graphics g(dc);
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     if (!g_settings_page) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 1; i++) {   // Alpha: nur 1st
             if (!g_img_game[i]) continue;
-            const int x = 30 + i * 240 + 110 - 40;
+            const int x = TILE_X + 110 - 40;
             if (GAMES[i].supported) g.DrawImage(g_img_game[i], x, 92, 80, 80);
             else {   // noch nicht verfügbar: blass
                 Gdiplus::ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, 0.3f, 0}, {0, 0, 0, 0, 1}}};
                 Gdiplus::ImageAttributes ia;
                 ia.SetColorMatrix(&cm);
                 g.DrawImage(g_img_game[i], Gdiplus::Rect(x, 92, 80, 80), 0, 0, 64, 64, Gdiplus::UnitPixel, &ia);
-                if (g_img_warning) g.DrawImage(g_img_warning, 30 + i * 240 + 52, 204, 22, 22);
+                if (g_img_warning) g.DrawImage(g_img_warning, TILE_X + 52, 204, 22, 22);
             }
         }
         if (g_busy && g_img_loading) g.DrawImage(g_img_loading, 30, 326, 30, 30);
+    } else if (g_tab_btn[0] && IsWindowVisible(g_tab_btn[0])) {   // Einstellungen: feine Linie unter der Tab-Leiste
+        RECT line = {30, 106, 730, 107};
+        HBRUSH lb = CreateSolidBrush(g_dark ? RGB(70, 70, 70) : RGB(215, 215, 215));
+        FillRect(dc, &line, lb);
+        DeleteObject(lb);
     }
 }
 
 LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
     switch (um) {
-    case WM_DRAWITEM: {   // schwarzer Knopf
+    case WM_DRAWITEM: {   // Tabs der Einstellungen; schwarzer Knopf mit weißem Text ("Alles deinstallieren")
         auto* d = (DRAWITEMSTRUCT*)lp;
+        if (d->CtlID >= ID_TAB_A && d->CtlID < ID_TAB_A + SET_TABS) {
+            const bool sel = (int)d->CtlID - ID_TAB_A == g_set_tab;
+            FillRect(d->hDC, &d->rcItem, g_bg_brush);
+            SetBkMode(d->hDC, TRANSPARENT);
+            const COLORREF dim = g_dark ? RGB(150, 150, 150) : RGB(110, 110, 110);
+            SetTextColor(d->hDC, sel ? g_fg : dim);
+            SelectObject(d->hDC, sel ? g_font_bold : g_font);
+            wchar_t t[64];
+            GetWindowTextW(d->hwndItem, t, 64);
+            RECT r = d->rcItem;
+            r.bottom -= 4;
+            DrawTextW(d->hDC, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if (sel) {   // Strich unter dem gewählten Tab
+                RECT u = {d->rcItem.left + 10, d->rcItem.bottom - 3, d->rcItem.right - 10, d->rcItem.bottom};
+                HBRUSH fb = CreateSolidBrush(g_fg);
+                FillRect(d->hDC, &u, fb);
+                DeleteObject(fb);
+            }
+            if (d->itemState & ODS_FOCUS) { RECT f = d->rcItem; InflateRect(&f, -3, -3); f.bottom -= 2; DrawFocusRect(d->hDC, &f); }
+            return TRUE;
+        }
         if (d->CtlID != ID_UNINST_ALL) break;
         const bool down = d->itemState & ODS_SELECTED, focus = d->itemState & ODS_FOCUS;
         HBRUSH bg = CreateSolidBrush(down ? RGB(60, 60, 60) : RGB(0, 0, 0));
@@ -2124,7 +2197,8 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         if (id >= ID_TILE && id < ID_TILE + 3) {
             const int gi = id - ID_TILE;
             if (game_ready(gi)) play(gi); else pick_iso();
-        } else if (id == ID_SETTINGS) show_page(true);
+        } else if (id >= ID_TAB_A && id < ID_TAB_A + SET_TABS) set_tab(id - ID_TAB_A);
+        else if (id == ID_SETTINGS) show_page(true);
         else if (id == ID_BACK) show_page(false);
         else if (id == ID_SAVE) { save_settings_ui(); show_page(false); SetWindowTextW(g_status, T(L"Einstellungen gespeichert.", L"Settings saved.")); }
         else if (id == ID_LANG && HIWORD(wp) == CBN_SELCHANGE) {   // Sprache sofort, Seite neu aufbauen
@@ -2358,7 +2432,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     wc.lpszClassName = L"DivaLauncher";
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP));
     RegisterClassW(&wc);
-    RECT rc = {0, 0, 760, 470};
+    RECT rc = {0, 0, 760, 504};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&rc, style, FALSE);
     g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"DIVA PSP Recomp", style, CW_USEDEFAULT, CW_USEDEFAULT,

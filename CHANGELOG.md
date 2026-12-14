@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.7.1-alpha.1]
+
+- Launcher im neuen Design: Icons, Einstellungen mit Tabs (Grafik, Spielen, Launcher, Deinstallieren)
 ## [0.7.0-alpha.1]
 
 - Cheats: F1 im Spiel öffnet das Menü, z.B. „Lebensbalken sinkt nicht“; eigene Codes in cheats\1st.ini
