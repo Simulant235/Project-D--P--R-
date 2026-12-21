@@ -1,5 +1,6 @@
 // Direktaufrufe des generierten Codes (psp_context.h) und Hooks aus games/*.toml
 #include <cstdio>
+#include <cstring>
 
 #include "rt.h"
 

@@ -61,7 +61,7 @@ LONG CALLBACK access_violation_handler(EXCEPTION_POINTERS* info) {
           rec->ExceptionInformation[0] == 1 ? "write" : "read", t ? t->ctx.pc : 0, t ? t->ctx.r[PSP_RA] : 0);
 }
 
-// simple Blockverwaltung User-Speicher (Stacks, später SysMemUserForUser)
+// einfache Blockverwaltung für den User-Speicher (Stacks, SysMemUserForUser)
 struct Block { uint32_t addr, size; bool used; std::string name; };
 std::vector<Block> g_blocks;
 

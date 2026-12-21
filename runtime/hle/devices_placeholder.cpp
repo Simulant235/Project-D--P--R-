@@ -1,7 +1,7 @@
-// Platzhalter für sceGe_user, sceDisplay, sceCtrl, sceAudio, sceVaudio, sceRtc (T24), bis Grafik (T21), Ton (T22), Eingabe (T32) dran sind.
-//   - Displaylisten nur durchlaufen (FINISH-Callback wird ausgelöst)
-//   - Audio wartet nur die Dauer der Samples ab
-//   - nie eine Taste gedrückt
+// sceGe_user, sceDisplay, sceCtrl, sceAudio, sceVaudio, sceRtc (T24).
+//   - Displaylisten laufen beim Einreihen sofort durch (gezeichnet wird in ge_soft.cpp), danach FINISH-Callback
+//   - Ton geht an audio_out.cpp, den Takt fürs Spiel gibt audio_pace() nach der PC-Uhr vor
+//   - Tasten kommen aus window.cpp (ctrl_buttons)
 #include <algorithm>
 #include <ctime>
 #include <map>
@@ -19,7 +19,6 @@ namespace {
 struct GeCallback { uint32_t signal_func = 0, signal_arg = 0, finish_func = 0, finish_arg = 0; bool used = false; };
 GeCallback g_ge_cb[16];
 int g_ge_list_id = 0x35000000;
-uint32_t g_framebuf = 0;
 
 struct AudioChannel { bool reserved = false; uint32_t samples = 0; uint64_t play_until = 0; bool mono = false; };
 AudioChannel g_audio[8], g_output2, g_vaudio;
@@ -99,7 +98,7 @@ int walk_display_list(uint8_t* mem, uint32_t pc, uint32_t stall, uint32_t* end_p
         if (cmd == 0x04) g_ge_stats.prim_type[(arg >> 16) & 7]++;
         else if (cmd == 0x12) g_ge_stats.vertex_types[arg]++;
         else if (cmd == 0xC3) g_ge_stats.tex_formats[arg & 0xF]++;
-        else if (cmd >= 0xB8 && cmd <= 0xBF && cmd == 0xB8) g_ge_stats.tex_sizes[arg]++;
+        else if (cmd == 0xB8) g_ge_stats.tex_sizes[arg]++;
         else if (cmd == 0xD3) g_ge_stats.clear_args[arg]++;
         else if (cmd == 0x9C) g_ge_stats.fb_addrs[arg]++;
         else if (cmd == 0xA8) g_ge_stats.tex_region[(arg >> 16) & 0xF]++;   // obere Adressbits: 4 = VRAM (FB als Textur?), 8/9 = RAM
@@ -183,7 +182,6 @@ PSP_HLE(sceDisplay, 0x0E20F177) {   // sceDisplaySetMode(mode, width, height)
 
 PSP_HLE(sceDisplay, 0x289D82FE) {   // sceDisplaySetFrameBuf(addr, stride, format, sync)
     (void)mem;
-    g_framebuf = HLE_ARG(0);
     display_set_framebuf(HLE_ARG(0), HLE_ARG(1), HLE_ARG(2));
     HLE_RET(0);
 }
@@ -207,7 +205,7 @@ PSP_HLE(sceCtrl, 0x3A622550) {
     HLE_RET(1);
 }
 
-// ---------------------------------------------------------------- sceAudio (ohne Ausgabe, nur Takt)
+// ---------------------------------------------------------------- sceAudio
 
 // int sceAudioChReserve(int channel, int sampleCount, int format)
 PSP_HLE(sceAudio, 0x5EC81C55) {

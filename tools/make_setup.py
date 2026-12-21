@@ -4,7 +4,8 @@ Nach einem Release-Bau (Ziele diva_launcher diva_setup diva_recomp):
     py tools/make_setup.py                 -> dist/DIVA-Setup-<v>.exe, DIVA-Update-<v>.zip (+ .sha256)
     py tools/make_setup.py --update-tools  -> Update enthält auch tools/ (nur bei neuem llvm-mingw/CMake)
 
-Paket = Installationsordner: DIVA Launcher.exe, bin/diva_recomp.exe, src/ (Quellen zum Bauen), tools/llvm-mingw, tools/cmake
+Paket = Installationsordner: DIVA Launcher.exe, LICENSE (GPL v3), bin/diva_recomp.exe, src/ (Quellen zum Bauen), tools/llvm-mingw,
+tools/cmake
 Keine Spieldateien, nichts aus game/ oder generated/.
 
 Setup-Exe = stub + ZIP + b"DIVAPKG1" + Größe (8 Byte LE), siehe installer/setup.cpp
@@ -93,7 +94,10 @@ def main():
         print('Warnung: third_party/SDL3 fehlt (py tools/fetch_sdl3.py), Controller dann nur per HID/XInput')
 
     # Programm
-    prog = [(launcher, 'DIVA Launcher.exe'), (recomp, 'bin/diva_recomp.exe')]
+    lic_file = os.path.join(ROOT, 'LICENSE')
+    if not os.path.isfile(lic_file):
+        sys.exit('LICENSE fehlt (GPL v3, Projektwurzel)')
+    prog = [(launcher, 'DIVA Launcher.exe'), (lic_file, 'LICENSE'), (recomp, 'bin/diva_recomp.exe')]   # LICENSE: Über-Fenster "Lizenz anzeigen"
     for f in git_files():
         prog.append((os.path.join(ROOT, f), 'src/' + f))
     if os.path.isdir(sdl):

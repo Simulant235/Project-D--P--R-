@@ -209,25 +209,25 @@ def dir_sizes(iso: Iso) -> dict:
 
 
 def collect(iso: Iso, do_hash: bool) -> dict:
-    result = {
+    report = {
         "file": os.path.basename(iso.path),
         "volume": {"system_id": iso.system_id, "volume_id": iso.volume_id, "application_id": iso.app_id,
                    "creation": iso.creation, "blocks": iso.volume_blocks, "block_size": iso.block_size,
                    "size_matches_file": iso.volume_blocks * iso.block_size == iso.total_size},
     }
-    result["checksums"] = checksums(iso.path) if do_hash else {"size": iso.total_size}
+    report["checksums"] = checksums(iso.path) if do_hash else {"size": iso.total_size}
     sfo = iso.find("PSP_GAME/PARAM.SFO")
-    result["param_sfo"] = parse_sfo(iso.read(sfo)) if sfo else None
+    report["param_sfo"] = parse_sfo(iso.read(sfo)) if sfo else None
     umd = iso.find("UMD_DATA.BIN")
-    result["umd_data"] = iso.read(umd).decode("ascii", "replace").strip() if umd else None
+    report["umd_data"] = iso.read(umd).decode("ascii", "replace").strip() if umd else None
     exes = []
     for e in iso.entries:
         low = e.path.lower()
         if not e.is_dir and (low.endswith((".prx", ".elf")) or os.path.basename(low) in ("boot.bin", "eboot.bin")):
             exes.append(classify_executable(iso, e))
-    result["executables"] = exes
-    result["files"] = [{"path": e.path, "size": e.size, "lba": e.lba} for e in iso.entries if not e.is_dir]
-    return result
+    report["executables"] = exes
+    report["files"] = [{"path": e.path, "size": e.size, "lba": e.lba} for e in iso.entries if not e.is_dir]
+    return report
 
 
 def print_text(iso: Iso, r: dict, depth: int, top: int):
@@ -308,12 +308,12 @@ def main() -> int:
                 print(f"{e.size:>12}  {e.path}")
         return 0
 
-    result = collect(iso, not args.no_hash)
+    report = collect(iso, not args.no_hash)
     if args.json:
-        json.dump(result, sys.stdout, indent=1, ensure_ascii=False)
+        json.dump(report, sys.stdout, indent=1, ensure_ascii=False)
         print()
     else:
-        print_text(iso, result, args.depth, args.top)
+        print_text(iso, report, args.depth, args.top)
     return 0
 
 

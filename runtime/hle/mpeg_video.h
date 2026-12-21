@@ -1,4 +1,4 @@
-// H.264-Bild der PSMF-Videos
+// Bild (H.264) und Ton (ATRAC3plus) der PSMF-Videos
 #pragma once
 #include <cstdint>
 

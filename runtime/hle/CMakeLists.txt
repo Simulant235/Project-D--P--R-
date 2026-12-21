@@ -1,7 +1,6 @@
 # HLE: Systemaufrufe. Implementierungen liegen in <Bibliothek>.cpp, alles noch Fehlende als Log-Stub in stubs/.
 file(GLOB DIVA_HLE_STUB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/stubs/*.cpp")
 file(GLOB DIVA_HLE_IMPL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
-list(FILTER DIVA_HLE_IMPL_SOURCES EXCLUDE REGEX "stub_template\.cpp$")
 add_library(diva_hle STATIC ${DIVA_HLE_STUB_SOURCES} ${DIVA_HLE_IMPL_SOURCES})
 target_compile_features(diva_hle PUBLIC cxx_std_20)
 target_link_libraries(diva_hle PUBLIC mfplat mfuuid wmcodecdspuuid ole32 winmm)

@@ -1,4 +1,4 @@
-// ISO 9660, nur lesen. Basis für Lader und später IoFileMgr
+// ISO 9660, nur lesen. Für Lader und IoFileMgr
 #include <cstdio>
 #include <cstring>
 

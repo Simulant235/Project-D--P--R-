@@ -1,6 +1,6 @@
-// sceMpeg (T24), vorläufig: Bild über MF (mpeg_video.cpp), Ton noch Stille.
+// sceMpeg (T24): Bild über Media Foundation, Ton über ATRAC3plus (beides in mpeg_video.cpp).
 // Verwaltung (Ringpuffer, Handles, PSMF-Kopf) nach PPSSPP Core/HLE/sceMpeg.cpp, damit Sofdec die Checks besteht.
-// Fehlercodes nach PPSSPP Core/HLE/ErrorCodes.h. TODO: AT3+ für den Ton
+// Fehlercodes nach PPSSPP Core/HLE/ErrorCodes.h.
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -269,8 +269,8 @@ PSP_HLE(sceMpeg, 0xF8DCB679) { trace(ctx, "sceMpegQueryAtracEsSize");
     HLE_RET(0);
 }
 
-// Keine Daten: Video endet. AUs kommen aus der Videolänge (PSMF-Zeitstempel, 3003 Ticks/Bild), nicht aus dem
-// Strom. TODO: echte AUs aus dem Ringpuffer. Jeder Aufruf verbraucht ein paar Pakete.
+// Keine Daten: Video endet. AUs werden aus der Videolänge abgezählt (PSMF-Zeitstempel, 3003 Ticks/Bild), nicht aus
+// dem Strom gelesen; die Pakete bekommt der Decoder schon in sceMpegRingbufferPut. Jeder Aufruf verbraucht ein paar Pakete.
 PSP_HLE(sceMpeg, 0xFE246728) {   // sceMpegGetAvcAu(mpeg, streamId, au*, attr*)
     trace(ctx, "sceMpegGetAvcAu");
     Ctx* c = get(mem, HLE_ARG(0));
@@ -328,7 +328,7 @@ PSP_HLE(sceMpeg, 0xE1CE83A7) {   // sceMpegGetAtracAu(mpeg, streamId, au*, attr*
     HLE_RET(0);
 }
 
-// int sceMpegAtracDecode(mpeg, au*, buffer, init): liefert 2048 Samples Stille (16 Bit, Stereo)
+// int sceMpegAtracDecode(mpeg, au*, buffer, init): 2048 Samples (16 Bit, Stereo)
 PSP_HLE(sceMpeg, 0x800C44DF) {
     trace(ctx, "sceMpegAtracDecode");
     Ctx* c = get(mem, HLE_ARG(0));

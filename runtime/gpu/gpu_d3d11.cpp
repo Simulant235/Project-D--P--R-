@@ -1,5 +1,5 @@
 // gpu_d3d11.cpp (T21): GE-Zeichnen und Anzeige mit Direct3D 11. Schnittstelle und Aufteilung: gpu.h.
-// Eigener Code, keine PPSSPP-Teile (docs/decisions.md, T21): ge_soft.cpp liefert fertige Dreiecke, hier nur die
+// Eigener Code, keine PPSSPP-Teile: ge_soft.cpp liefert fertige Dreiecke, hier nur die
 // Abbildung des GE-Zustands auf D3D11 (Shader, Blend-/Tiefen-/Rasterzustände) und die Swapchain.
 // Abweichungen zur PSP/zum Software-Renderer: Blendfaktoren "2x Alpha" (6-9) ohne Verdopplung, Blend-Op "Betrag" als
 // Maximum, zwei verschiedene feste Blendfarben gleichzeitig nur angenähert. 1st nutzt diese Fälle laut Statistik nicht.
@@ -271,8 +271,6 @@ ID3D11BlendState* blend_state(const GpuState& st, float* bf) {
     return g_blends[key] = s;
 }
 
-void set_pipeline();
-
 // VRAM-Framebuffer mit dem Stand beim letzten Abgleich vergleichen; hat die CPU ihn geändert (Video), Inhalt ins
 // Renderziel kopieren (skaliert). Einmal pro Bild und Renderziel.
 void sync_vram(Target& t, uint32_t fb, const uint8_t* mem, uint32_t stride) {
@@ -453,7 +451,7 @@ bool gpu_init(HWND wnd, int scale, bool warp) {
 
 bool gpu_active() { return g_ok; }
 
-// xBRZ (T72): nur mit xbrz=on (Häkchen), Stufe nach interner Auflösung
+// xBRZ (T72) nur mit xbrz=on, Stufe nach interner Auflösung
 static int xbrz_factor() {
     static const int f = [] {
         const bool on = g_opt.xbrz == "on";   // nur von Hand, nie automatisch
@@ -478,7 +476,6 @@ static std::vector<uint32_t> xbrz_upscale(const uint32_t* rgba, int w, int h, in
     return dst;
 }
 
-size_t gpu_texture_count() { return g_textures.size(); }
 
 bool gpu_has_texture(uint64_t key) {
     std::lock_guard<std::mutex> lk(g_mx);

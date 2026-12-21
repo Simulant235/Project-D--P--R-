@@ -3,8 +3,8 @@
 // Befehle und Formate nach PPSSPP (GPU/ge_constants.h, GPU/Software/*).
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <condition_variable>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -28,8 +28,7 @@ float f24(uint32_t a) { uint32_t b = a << 8; float f; memcpy(&f, &b, 4); return 
 
 struct V { float x, y, z, w, u, v; float r, g, b, a; };   // Screen-Koordinaten (Pixel), 1/w für Perspektive
 
-int comp_size(int type, int kind) {   // kind: 0 = u8/s8
-    (void)kind;
+int comp_size(int type) {
     return type == 1 ? 1 : type == 2 ? 2 : type == 3 ? 4 : 0;
 }
 
@@ -41,11 +40,11 @@ Fmt decode_fmt(uint32_t vt) {
     f.it = (vt >> 11) & 3; f.wn = (int)((vt >> 14) & 7) + 1; f.through = (vt >> 23) & 1;
     int off = 0, maxal = 1;
     auto place = [&](int sz, int count) { if (!sz) return -1; off = (off + sz - 1) & ~(sz - 1); int o = off; off += sz * count; maxal = std::max(maxal, sz); return o; };
-    f.w_off = f.wt ? place(comp_size(f.wt, 0), f.wn) : -1;
-    f.tc_off = f.tct ? place(comp_size(f.tct, 0), 2) : -1;
+    f.w_off = f.wt ? place(comp_size(f.wt), f.wn) : -1;
+    f.tc_off = f.tct ? place(comp_size(f.tct), 2) : -1;
     f.c_off = f.ct >= 4 ? place(f.ct == 7 ? 4 : 2, 1) : -1;
-    f.n_off = f.nt ? place(comp_size(f.nt, 0), 3) : -1;
-    f.p_off = place(comp_size(f.pt ? f.pt : 3, 0), 3);
+    f.n_off = f.nt ? place(comp_size(f.nt), 3) : -1;
+    f.p_off = place(comp_size(f.pt ? f.pt : 3), 3);
     f.size = (off + maxal - 1) & ~(maxal - 1);
     return f;
 }

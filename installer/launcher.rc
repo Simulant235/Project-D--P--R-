@@ -1,4 +1,4 @@
-// Ressourcen des Launchers: Icons und PNGs (Herkunft und Lizenz: res/ATTRIBUTION.md). Alpha: Kacheln 1st, 2nd, Extend
+// Ressourcen des Launchers: Icons und PNGs (Herkunft und Lizenz: res/ATTRIBUTION.md); Kacheln 1st, 2nd, Extend
 #include "launcher_res.h"
 
 IDI_APP       ICON "res/app.ico"

@@ -1,5 +1,5 @@
-// H.264 der PSMF-Videos: Ringpuffer-Pakete entpacken (Video 0xE0), Annex-B an den MF-Decoder
-// (CLSID_CMSH264DecoderMFT), NV12 -> RGBA 8888. Ablauf/Formate nach PPSSPP Core/HW/MediaEngine.cpp.
+// PSMF-Videos: Ringpuffer-Pakete entpacken, H.264 (0xE0) als Annex-B an den MF-Decoder (CLSID_CMSH264DecoderMFT),
+// NV12 -> RGBA 8888; ATRAC3plus (0xBD) über at3_standalone. Ablauf/Formate nach PPSSPP Core/HW/MediaEngine.cpp.
 #include <windows.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -140,7 +140,7 @@ void mpegv_reset() {
     }
 }
 
-// 2048-Byte-Pakete (MPEG-PS: Pack-Kopf, PES) entpacken, nur Video 0xE0 bleibt
+// 2048-Byte-Pakete (MPEG-PS: Pack-Kopf, PES) entpacken: Video 0xE0 nach g_es, ATRAC3plus aus 0xBD nach g_aes
 void mpegv_feed_packets(const uint8_t* data, int packets) {
     for (int k = 0; k < packets; k++) {
         const uint8_t* p = data + (size_t)k * 2048;
@@ -204,12 +204,12 @@ bool mpega_decode(uint8_t* mem, uint32_t buf) {
     const uint8_t c1 = g_aes[2], c2 = g_aes[3];
     const size_t frame = ((((size_t)c1 & 3) << 8) | ((size_t)c2 * 8)) + 0x10;
     if (g_aes.size() < frame) return false;
-    std::vector<uint8_t> data(g_aes.begin() + 8, g_aes.begin() + (ptrdiff_t)frame);
+    std::vector<uint8_t> payload(g_aes.begin() + 8, g_aes.begin() + (ptrdiff_t)frame);
     g_aes.erase(g_aes.begin(), g_aes.begin() + (ptrdiff_t)frame);
     const int channels = c1 == 0x24 ? 1 : 2;
     if (!g_at3 || channels != g_at3_channels) {
         if (g_at3) atrac3p_free(g_at3);
-        int align = (int)data.size();
+        int align = (int)payload.size();
         g_at3 = atrac3p_alloc(channels, &align);
         g_at3_channels = channels;
         if (!g_at3) return false;
@@ -217,7 +217,7 @@ bool mpega_decode(uint8_t* mem, uint32_t buf) {
     static float l[4096], r[4096];
     float* out[2] = {l, r};
     int n = 0;
-    if (atrac3p_decode_frame(g_at3, out, &n, data.data(), (int)data.size()) < 0 || n <= 0) return false;
+    if (atrac3p_decode_frame(g_at3, out, &n, payload.data(), (int)payload.size()) < 0 || n <= 0) return false;
     n = std::min(n, 2048);
     if (static FILE* dump = getenv("DIVA_DUMP_AT3") ? fopen(getenv("DIVA_DUMP_AT3"), "wb") : nullptr; dump) {   // Dump zum Prüfen
         for (int i = 0; i < n; i++) { const float v = l[i] * 32767.f; const int16_t x = (int16_t)std::clamp(v, -32767.f, 32767.f); fwrite(&x, 2, 1, dump); }

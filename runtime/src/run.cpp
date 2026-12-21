@@ -51,6 +51,8 @@ static void load_settings(const std::string& path) {
         else if (k == "wireframe") g_opt.wireframe = on;
         else if (k == "mouse") g_opt.mouse = on;
         else if (k == "survival") g_opt.survival = on;
+        else if (k == "latency") g_opt.latency = on;
+        else if (k == "latency_ms") g_opt.latency_ms = std::clamp(atoi(v.c_str()), 50, 500);
         else if (k.rfind("key_", 0) == 0 || k.rfind("pad_", 0) == 0) {   // Tastenbelegung
             int i = 0;
             while (i < 12 && k.substr(4) != BUTTON_NAMES[i]) i++;

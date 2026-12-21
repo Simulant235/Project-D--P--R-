@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <objidl.h>
@@ -25,13 +26,16 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "launcher_res.h"
+#include "ui_dialog.h"
 
 #ifdef _MSC_VER
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -239,123 +243,59 @@ bool g_dark = false;
 HBRUSH g_bg_brush = nullptr;
 COLORREF g_bg = RGB(255, 255, 255), g_fg = RGB(0, 0, 0);
 
-bool system_prefers_dark() {
-    DWORD v = 1, size = sizeof v;
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
-                        RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS && v == 0;
+bool system_prefers_dark() { return ui::system_prefers_dark(); }
+
+HWND g_wnd;   // Hauptfenster (Besitzer der Meldungen)
+
+// Farben setzen (auch ohne Fenster, z.B. --uninstall); Design aus launcher.ini oder wie Windows
+void init_theme_colors() {
+    const std::wstring t = g_state[L"theme"];
+    g_dark = t == L"dark" || (t != L"light" && system_prefers_dark());
+    ui::set_theme(g_dark);
+    g_bg = ui::theme.bg;
+    g_fg = ui::theme.fg;
+    g_bg_brush = ui::theme.brush;
 }
 
-HWND g_wnd;   // Hauptfenster (für msg)
+HWND dlg_owner() { return g_wnd && IsWindowVisible(g_wnd) ? g_wnd : nullptr; }
 
-// Meldung mit eigenem Icon
+// Meldung im Launcher-Design mit Symbol; buttons wie MessageBox (MB_OK, MB_OKCANCEL, MB_YESNO, MB_YESNOCANCEL),
+// MB_DEFBUTTON2 macht den zweiten Knopf zum Standard. Liefert IDOK/IDCANCEL/IDYES/IDNO.
 int msg(const std::wstring& text, const wchar_t* title, int icon, UINT buttons = MB_OK) {
-    MSGBOXPARAMSW mb = {sizeof mb};
-    mb.hwndOwner = g_wnd && IsWindowVisible(g_wnd) ? g_wnd : GetActiveWindow();
-    mb.hInstance = GetModuleHandleW(nullptr);
-    mb.lpszText = text.c_str();
-    mb.lpszCaption = title;
-    mb.dwStyle = buttons | MB_USERICON;
-    mb.lpszIcon = MAKEINTRESOURCEW(icon);
-    return MessageBoxIndirectW(&mb);
+    if (!ui::theme.brush) init_theme_colors();
+    ui::Dialog d;
+    d.title = title;
+    d.text = text;
+    d.icon = icon;
+    const UINT type = buttons & MB_TYPEMASK;
+    if (type == MB_OKCANCEL) {
+        d.buttons[0] = L"OK"; d.buttons[1] = T(L"Abbrechen", L"Cancel");
+        d.ids[0] = IDOK; d.ids[1] = IDCANCEL; d.cancel = 1;
+    } else if (type == MB_YESNO) {
+        d.buttons[0] = T(L"Ja", L"Yes"); d.buttons[1] = T(L"Nein", L"No");
+        d.ids[0] = IDYES; d.ids[1] = IDNO; d.cancel = 1;
+    } else if (type == MB_YESNOCANCEL) {
+        d.buttons[0] = T(L"Ja", L"Yes"); d.buttons[1] = T(L"Nein", L"No"); d.buttons[2] = T(L"Abbrechen", L"Cancel");
+        d.ids[0] = IDYES; d.ids[1] = IDNO; d.ids[2] = IDCANCEL; d.cancel = 2;
+    } else {
+        d.buttons[0] = L"OK"; d.ids[0] = IDOK; d.cancel = 0;
+    }
+    if ((buttons & MB_DEFMASK) == MB_DEFBUTTON2 && d.buttons[1]) d.def = 1;
+    return ui::show(dlg_owner(), d);
 }
 
-// Hinweisfenster im Launcher-Design (hell/dunkel): große fette Überschrift, Text, optional "Nicht mehr anzeigen".
-// Höhe passt sich dem Text an. Liefert true, wenn der Haken gesetzt wurde (hide == nullptr: kein Haken).
+// Hinweisfenster: große fette Überschrift, Text, optional "Nicht mehr anzeigen". true = Haken gesetzt
 bool notice(HWND owner, const wchar_t* title, const wchar_t* head, const std::wstring& text, const wchar_t* hide) {
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSW wc = {};
-        wc.lpfnWndProc = [](HWND w, UINT m, WPARAM wp, LPARAM lp) -> LRESULT {
-            if ((m == WM_COMMAND && LOWORD(wp) == IDOK) || m == WM_CLOSE) { DestroyWindow(w); return 0; }
-            if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORBTN) {
-                SetBkMode((HDC)wp, TRANSPARENT);
-                SetTextColor((HDC)wp, g_fg);
-                SetBkColor((HDC)wp, g_bg);
-                return (LRESULT)g_bg_brush;
-            }
-            if (m == WM_DRAWITEM) {   // OK-Knopf im dunklen Design selbst zeichnen
-                auto* d = (DRAWITEMSTRUCT*)lp;
-                const bool down = d->itemState & ODS_SELECTED;
-                HBRUSH b = CreateSolidBrush(down ? RGB(70, 70, 70) : RGB(51, 51, 51));
-                FillRect(d->hDC, &d->rcItem, b);
-                DeleteObject(b);
-                HBRUSH f = CreateSolidBrush(d->itemState & ODS_FOCUS ? RGB(140, 140, 140) : RGB(90, 90, 90));
-                FrameRect(d->hDC, &d->rcItem, f);
-                DeleteObject(f);
-                wchar_t t[16];
-                GetWindowTextW(d->hwndItem, t, 16);
-                SetBkMode(d->hDC, TRANSPARENT);
-                SetTextColor(d->hDC, RGB(240, 240, 240));
-                DrawTextW(d->hDC, t, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                return TRUE;
-            }
-            if (m == WM_ERASEBKGND) {
-                RECT rc;
-                GetClientRect(w, &rc);
-                FillRect((HDC)wp, &rc, g_bg_brush ? g_bg_brush : (HBRUSH)GetStockObject(WHITE_BRUSH));
-                return 1;
-            }
-            return DefWindowProcW(w, m, wp, lp);
-        };
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        wc.lpszClassName = L"DivaNotice";
-        RegisterClassW(&wc);
-        reg = true;
-    }
-    static HFONT big = CreateFontW(-34, 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    static HFONT body = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    const int W = 560, tw = W - 72;
-    int head_h = 48, text_h = 120;
-    if (HDC dc = GetDC(nullptr)) {   // Höhe von Überschrift und Text messen
-        RECT r = {0, 0, tw, 0};
-        HGDIOBJ o = SelectObject(dc, big);
-        DrawTextW(dc, head, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_CENTER);
-        head_h = r.bottom + 8;
-        r = {0, 0, tw, 0};
-        SelectObject(dc, body);
-        DrawTextW(dc, text.c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK);
-        text_h = r.bottom + 8;
-        SelectObject(dc, o);
-        ReleaseDC(nullptr, dc);
-    }
-    const int ch = 18 + head_h + 14 + text_h + (hide ? 40 : 8) + 60;
-    RECT wr = {0, 0, W, ch};
-    AdjustWindowRectEx(&wr, WS_CAPTION | WS_SYSMENU | WS_POPUP, FALSE, WS_EX_DLGMODALFRAME);
-    const int H = wr.bottom - wr.top;
-    RECT pr = {};
-    if (owner) GetWindowRect(owner, &pr);
-    else pr = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DivaNotice", title, WS_CAPTION | WS_SYSMENU | WS_POPUP,
-                             (pr.left + pr.right - W) / 2, (pr.top + pr.bottom - H) / 2, wr.right - wr.left, H, owner, nullptr,
-                             GetModuleHandleW(nullptr), nullptr);
-    RECT cr;
-    GetClientRect(w, &cr);
-    auto add = [&](const wchar_t* cls, const wchar_t* t, DWORD st, int x, int y, int cw, int h, int id, HFONT f) {
-        HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | st, x, y, cw, h, w, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
-        SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
-        return c;
-    };
-    int y = 18;
-    add(L"STATIC", head, SS_CENTER, 36, y, tw, head_h, 0, big);
-    y += head_h + 14;
-    add(L"STATIC", text.c_str(), 0, 36, y, tw, text_h, 0, body);
-    y += text_h;
-    HWND ck = hide ? add(L"BUTTON", hide, BS_AUTOCHECKBOX | WS_TABSTOP, 36, y + 8, tw, 26, 100, body) : nullptr;
-    const BOOL dark = g_dark;
-    DwmSetWindowAttribute(w, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
-    if (ck) SetWindowTheme(ck, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
-    add(L"BUTTON", L"OK", (g_dark ? BS_OWNERDRAW : BS_DEFPUSHBUTTON) | WS_TABSTOP, (cr.right - 110) / 2, cr.bottom - 50, 110, 34, IDOK, body);
-    if (owner) EnableWindow(owner, FALSE);
-    ShowWindow(w, SW_SHOW);
-    bool hidden = false;
-    MSG m;
-    while (IsWindow(w) && GetMessageW(&m, nullptr, 0, 0)) {
-        if (ck && IsWindow(ck)) hidden = SendMessageW(ck, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        if (!IsDialogMessageW(w, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
-    }
-    if (owner) { EnableWindow(owner, TRUE); SetForegroundWindow(owner); }
-    return hidden;
+    if (!ui::theme.brush) init_theme_colors();
+    ui::Dialog d;
+    d.title = title;
+    d.head = head;
+    d.text = text;
+    d.hide = hide;
+    d.buttons[0] = L"OK";
+    d.ids[0] = IDOK;
+    ui::show(owner && IsWindowVisible(owner) ? owner : nullptr, d);
+    return d.hidden;
 }
 
 // ---------------------------------------------------------------- Fenster
@@ -363,24 +303,22 @@ HWND g_title, g_status, g_progress;
 HWND g_tile_name[3], g_tile_state[3], g_tile_btn[3];
 HWND g_btn_settings, g_btn_saves, g_btn_report, g_btn_about;
 std::vector<HWND> g_main_ctl, g_set_ctl;
-constexpr int SET_TABS = 5;                // Einstellungen: Grafik, Spielen, Launcher, Deinstallieren, Modding (nur Hinweis)
+constexpr int SET_TABS = 5;                // Einstellungen: Grafik, Steuerung, Launcher, Deinstallieren, Modding (nur Hinweis)
 constexpr int MODDING_TAB = 4;
 std::vector<HWND> g_tab_ctl[SET_TABS];     // Steuerelemente je Tab
 HWND g_tab_btn[SET_TABS] = {};
 int g_set_tab = 0;
 HFONT g_font_bold = nullptr;               // gewählter Tab
-HWND g_cb_renderer, g_cb_scale, g_cb_fps, g_ck_xbrz, g_cb_xbrz_lvl, g_ck_latency, g_ed_latency, g_btn_save, g_btn_back;
-HWND g_btn_lat_reset;          // Zurücksetzen der festen Latenz
-const wchar_t* g_lat_help = L"";   // Tooltip-Text zum „?“ (per Rückruf, kein Längenlimit)
-const UINT_PTR TIP_LAT_HELP = 1;   // Tool-ID „?“
-HWND g_tip;                    // Tooltips („?“, Zurücksetzen)
+HWND g_cb_renderer, g_cb_scale, g_cb_fps, g_ck_xbrz, g_ck_latency, g_ed_latency, g_btn_save, g_btn_back;
+HWND g_btn_lat_reset;          // feste Latenz auf den Standard setzen
+HWND g_tip;                    // Tooltips: Erklärung zu jedem Häkchen und jeder Auswahl
 HFONT g_font_icon;             // Segoe MDL2 Assets
 const int LATENCY_DEFAULT = 50;   // Standard der festen Latenz in ms
+std::string g_settings_snapshot;  // Einstellungen beim Öffnen der Seite (ungespeicherte Änderungen erkennen)
 HWND g_btn_uninst_game, g_btn_del_saves, g_btn_uninst_all, g_cb_theme, g_cb_lang;
 std::vector<HWND> g_key_ctl;    // Seite "Tastenbelegung"
 HWND g_cb_wide, g_ck_wire, g_ck_mouse, g_ck_survival;
 void fill_uninstall_list();
-bool g_xbrz_touched = false;   // xBRZ von Hand umgeschaltet
 HFONT g_font, g_font_big, g_font_tile;
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_unknown_ok{false};   // Bastler-Schalter, gilt für den laufenden Bau
@@ -422,14 +360,6 @@ const char* const WIDE_KEYS[] = {"off", "16:9", "21:9", "32:9"};   // Breitbild,
 
 void key_load(std::map<std::wstring, std::wstring>& m);   // Seite Tastenbelegung, weiter unten
 std::string key_settings();
-
-int xbrz_level_for(int scale) { return scale >= 6 ? 4 : scale >= 4 ? 3 : 2; }   // xBRZ-Stufe nach Skalierung
-void xbrz_auto() {   // folgt der Auflösung, bis von Hand geändert
-    const int sc = SCALES[std::max((int)SendMessageW(g_cb_scale, CB_GETCURSEL, 0, 0), 0)];
-    SendMessageW(g_ck_xbrz, BM_SETCHECK, sc >= 4, 0);
-    SendMessageW(g_cb_xbrz_lvl, CB_SETCURSEL, xbrz_level_for(sc) - 2, 0);
-    EnableWindow(g_cb_xbrz_lvl, sc >= 4);
-}
 
 fs::path settings_path() { return L.cfg / L"settings.ini"; }
 
@@ -494,28 +424,31 @@ void load_settings_ui() {
     SendMessageW(g_ck_mouse, BM_SETCHECK, m[L"mouse"] == L"on", 0);
     SendMessageW(g_ck_survival, BM_SETCHECK, m[L"survival"] == L"on", 0);   // ohne Eintrag: aus
     SendMessageW(g_ck_xbrz, BM_SETCHECK, m[L"xbrz"] == L"on", 0);   // xBRZ nur von Hand, Stufe folgt der Auflösung
-    // Feste Latenz Taste->Bild, 50..500 ms: Runtime verzögert Tasten auf diesen Mittelwert (nie künstlich länger als nötig)
-    // leer = Standard (Feld zeigt grau 50)
-    const std::wstring lv = m.count(L"latency_ms") ? std::to_wstring(std::clamp(_wtoi(m[L"latency_ms"].c_str()), 50, 500)) : L"";
+    // Feste Latenz Taste->Bild, 50..500 ms: die Runtime verzögert die Tasten auf diesen Wert (nie länger als nötig).
+    // Mit Häkchen steht immer ein Wert im Feld (Standard 50).
+    const bool lat = m[L"latency"] == L"on";
+    std::wstring lv = m.count(L"latency_ms") ? std::to_wstring(std::clamp(_wtoi(m[L"latency_ms"].c_str()), 50, 500)) : L"";
+    if (lat && lv.empty()) lv = std::to_wstring(LATENCY_DEFAULT);
     SetWindowTextW(g_ed_latency, lv.c_str());
-    SendMessageW(g_ck_latency, BM_SETCHECK, m[L"latency"] == L"on", 0);
+    SendMessageW(g_ck_latency, BM_SETCHECK, lat, 0);
     SendMessageW(g_ck_excl, BM_SETCHECK, m[L"audio_exclusive"] == L"on", 0);
     SendMessageW(g_ck_full, BM_SETCHECK, m[L"fullscreen"] == L"on", 0);
-    EnableWindow(g_ed_latency, m[L"latency"] == L"on");
-    EnableWindow(g_btn_lat_reset, m[L"latency"] == L"on");   // nur mit Häkchen
+    EnableWindow(g_ed_latency, lat);
+    EnableWindow(g_btn_lat_reset, lat);   // nur mit Häkchen
 }
 
-std::string latency_ui() {   // leer = Standard, sonst 50..500 ms
+std::string latency_ui() {   // leer = kein Eintrag (Runtime nimmt 50), sonst 50..500 ms
     wchar_t buf[16] = {};
     GetWindowTextW(g_ed_latency, buf, 16);
     if (!buf[0]) return "";
     return "latency_ms = " + std::to_string(std::clamp(_wtoi(buf), 50, 500)) + "\n";
 }
 
-void save_settings_ui() {
+// Inhalt von settings.ini nach dem Stand der Seite
+std::string settings_text() {
     auto cur = [](HWND cb) { return (int)SendMessageW(cb, CB_GETCURSEL, 0, 0); };
     auto ck = [](HWND c) { return SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0; };
-    std::ofstream f(settings_path());
+    std::ostringstream f;
     f << "# DIVA PSP Recomp: Einstellungen (schreibt der Launcher, Seite \"Einstellungen\")\n"
       << "window = 1\n"
       << "renderer = " << RENDERER_KEYS[std::max(cur(g_cb_renderer), 0)] << "\n"
@@ -534,7 +467,16 @@ void save_settings_ui() {
       << key_settings()
       << "lang = " << (g_en ? "en" : "de") << "\n"
       << "save_dir = " << u8(L.saves.wstring()) << "\n";
+    return f.str();
 }
+
+void save_settings_ui() {
+    const std::string t = settings_text();
+    std::ofstream(settings_path()) << t;
+    g_settings_snapshot = t;
+}
+
+bool settings_dirty() { return g_settings_page && settings_text() != g_settings_snapshot; }
 
 // Einstellungsseite zeigen/verbergen: Tab-Leiste, Speichern/Zurück und nur der Inhalt des gewählten Tabs
 void show_set_controls(bool on) {
@@ -557,7 +499,6 @@ void show_page(bool settings) {
     for (HWND h : g_main_ctl) ShowWindow(h, settings ? SW_HIDE : SW_SHOW);
     show_set_controls(settings);
     for (HWND h : g_key_ctl) ShowWindow(h, SW_HIDE);
-    if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, settings, 0);   // „?“ liegt über einer Kachel
     if (settings) {
         load_settings_ui();
         fill_uninstall_list();
@@ -565,6 +506,7 @@ void show_page(bool settings) {
         SendMessageW(g_cb_theme, CB_SETCURSEL, t == L"light" ? 1 : t == L"dark" ? 2 : 0, 0);
         SendMessageW(g_cb_lang, CB_SETCURSEL, g_en ? 1 : 0, 0);
         SendMessageW(g_ck_unknown, BM_SETCHECK, g_state[L"unknown_version"] == L"1", 0);
+        g_settings_snapshot = settings_text();
     }
 }
 
@@ -726,11 +668,11 @@ void start_build(int gi, const fs::path& iso) {
 // verschlüsselte ISO: EBOOT.BIN aus PPSSPP nötig; false = abgebrochen
 bool ensure_eboot(int gi, const fs::path& iso) {
     std::error_code ec;
-    const fs::path tmp = L.data / L"work" / (std::wstring(GAMES[gi].key) + L"-check.bin");
-    fs::create_directories(tmp.parent_path(), ec);
-    const bool ok = iso_extract(iso, "PSP_GAME/SYSDIR/EBOOT.BIN", tmp);
-    const bool plain = ok && is_elf(tmp);
-    fs::remove(tmp, ec);
+    const fs::path probe = L.data / L"work" / (std::wstring(GAMES[gi].key) + L"-check.bin");
+    fs::create_directories(probe.parent_path(), ec);
+    const bool ok = iso_extract(iso, "PSP_GAME/SYSDIR/EBOOT.BIN", probe);
+    const bool plain = ok && is_elf(probe);
+    fs::remove(probe, ec);
     if (!ok || plain) return true;   // nicht lesbar: meldet der Bau
     const std::wstring id = fs::path(std::u8string((const char8_t*)GAMES[gi].disc)).wstring();
     if (msg(T(L"Das Programm in dieser ISO ist verschlüsselt (normal bei einer Kopie der Original-UMD).\n\n"
@@ -743,9 +685,9 @@ bool ensure_eboot(int gi, const fs::path& iso) {
               L"1. Open PPSSPP: Settings → Tools → Developer tools → turn on dumping the EBOOT.\n"
               L"2. Start the game in PPSSPP until the title screen. PPSSPP shows \"Dump Decrypted Eboot\" with the location.\n"
               L"3. Select the file ") + id + T(L"_EBOOT.BIN auswählen (Ordner PSP\\SYSTEM\\DUMP des PPSSPP-Memory-Sticks).\n\n"
-              L"Genaue Anleitung: Tester-Anleitung, Abschnitt \"Verschlüsselte ISO\". Datei jetzt auswählen?",
+              L"Datei jetzt auswählen?",
               L"_EBOOT.BIN here (folder PSP\\SYSTEM\\DUMP of the PPSSPP memory stick).\n\n"
-              L"Detailed steps: tester guide, section \"Encrypted ISO\". Select the file now?"),
+              L"Select the file now?"),
             T(L"ISO hinzufügen", L"Add ISO"), IDI_WARNING_, MB_OKCANCEL) != IDOK)
         return false;
     wchar_t file[MAX_PATH] = {};
@@ -937,43 +879,48 @@ void copy_tail(const fs::path& from, const fs::path& to, uintmax_t max) {
 }
 
 // ---------------------------------------------------------------- Fehler melden
-// optionale Beschreibung
+// optionale Beschreibung; false = abgebrochen
 HWND g_note_edit;
 std::wstring g_note;
-bool g_note_done;
+bool g_note_done, g_note_ok;
 
 LRESULT CALLBACK note_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
     switch (um) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
+            g_note_ok = LOWORD(wp) == IDOK;
             const int n = GetWindowTextLengthW(g_note_edit);
             g_note.assign(n, L'\0');
             if (n) GetWindowTextW(g_note_edit, g_note.data(), n + 1);
+            EnableWindow(g_wnd, TRUE);
             DestroyWindow(w);
         }
         return 0;
     case WM_CTLCOLOREDIT:
         SetTextColor((HDC)wp, g_fg);
-        SetBkColor((HDC)wp, g_bg);
-        return (LRESULT)g_bg_brush;
+        SetBkColor((HDC)wp, ui::theme.field_bg);
+        return (LRESULT)ui::theme.field;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
         SetBkMode((HDC)wp, TRANSPARENT);
         SetTextColor((HDC)wp, g_fg);
         return (LRESULT)g_bg_brush;
+    case WM_DRAWITEM:
+        ui::draw_button((DRAWITEMSTRUCT*)lp, g_font);
+        return TRUE;
     case WM_ERASEBKGND: {
         RECT rc;
         GetClientRect(w, &rc);
         FillRect((HDC)wp, &rc, g_bg_brush);
         return 1;
     }
-    case WM_CLOSE: DestroyWindow(w); return 0;
+    case WM_CLOSE: SendMessageW(w, WM_COMMAND, IDCANCEL, 0); return 0;
     case WM_DESTROY: g_note_done = true; return 0;
     }
     return DefWindowProcW(w, um, wp, lp);
 }
 
-std::wstring note_dialog() {
+bool note_dialog(std::wstring& note) {
     static bool reg = false;
     if (!reg) {
         WNDCLASSW wc = {};
@@ -985,31 +932,30 @@ std::wstring note_dialog() {
         reg = true;
     }
     g_note.clear();
-    g_note_done = false;
+    g_note_done = g_note_ok = false;
     const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    RECT r = {0, 0, 520, 270};
-    AdjustWindowRect(&r, style, FALSE);
+    RECT r = {0, 0, 560, 300};
+    AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
     RECT o;
     GetWindowRect(g_wnd, &o);
     const int ww = r.right - r.left, wh = r.bottom - r.top;
     HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DivaNote", T(L"Fehler melden", L"Report a bug"), style, (o.left + o.right - ww) / 2,
                              (o.top + o.bottom - wh) / 2, ww, wh, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    const BOOL dark = g_dark;
-    DwmSetWindowAttribute(w, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    ui::dark_caption(w);
     auto ctl = [&](const wchar_t* cls, const wchar_t* text, DWORD st, int x, int y, int cw, int ch, int id) {
-        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | st, x, y, cw, ch, w, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | ui::square_style(cls, st), x, y, cw, ch, w, (HMENU)(INT_PTR)id,
+                                 GetModuleHandleW(nullptr), nullptr);
         SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
-        return c;
+        return ui::square(c, st);
     };
-    ctl(L"STATIC", T(L"Was hast du gemacht, was ist passiert? (optional)\nDu kannst es auch einfach auf Discord dazuschreiben.",
-                     L"What did you do, what happened? (optional)\nYou can also just write it on Discord."),
-        0, 20, 16, 480, 44, 0);
-    g_note_edit = ctl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 20, 66, 480, 140, 0);
-    HWND ok = ctl(L"BUTTON", T(L"Weiter", L"Continue"), WS_TABSTOP | BS_DEFPUSHBUTTON, 380, 220, 120, 34, IDOK);
-    if (g_dark) {
-        SetWindowTheme(ok, L"DarkMode_Explorer", nullptr);
-        SetWindowTheme(g_note_edit, L"DarkMode_Explorer", nullptr);
-    }
+    ctl(L"STATIC", T(L"Was hast du gemacht, was ist passiert? (optional)\nDer Text kommt in die E-Mail und in den Bericht.",
+                     L"What did you do, what happened? (optional)\nThe text goes into the e-mail and into the report."),
+        SS_NOPREFIX, 32, 22, 496, 44, 0);
+    g_note_edit = ctl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 32, 74, 496, 150, 0);
+    SendMessageW(g_note_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 6));
+    ctl(L"BUTTON", T(L"Weiter", L"Continue"), WS_TABSTOP | BS_DEFPUSHBUTTON, 278, 248, 120, 34, IDOK);
+    ctl(L"BUTTON", T(L"Abbrechen", L"Cancel"), WS_TABSTOP, 408, 248, 120, 34, IDCANCEL);
+    if (g_dark) SetWindowTheme(g_note_edit, L"DarkMode_Explorer", nullptr);
     EnableWindow(g_wnd, FALSE);
     ShowWindow(w, SW_SHOW);
     SetFocus(g_note_edit);
@@ -1020,7 +966,8 @@ std::wstring note_dialog() {
     }
     EnableWindow(g_wnd, TRUE);
     SetForegroundWindow(g_wnd);
-    return g_note;
+    note = g_note;
+    return g_note_ok;
 }
 
 // C:\Users\<Name> aus den Dateien des Berichts entfernen
@@ -1036,9 +983,51 @@ void strip_user(const fs::path& p) {
     if (hit) std::ofstream(p, std::ios::binary) << s;
 }
 
-// Logs, Einstellungen, PC-Infos als ZIP auf den Desktop (unter 10 MB für Discord)
+// Prozent-Kodierung (UTF-8) für mailto:
+std::wstring url_encode(const std::wstring& t) {
+    std::wstring r;
+    for (unsigned char c : u8(t)) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') r += (wchar_t)c;
+        else { wchar_t b[4]; swprintf(b, 4, L"%%%02X", c); r += b; }
+    }
+    return r;
+}
+
+// Standard-Mailprogramm mit Adresse, Betreff und Text öffnen; false = kein Mailprogramm oder Fehler
+bool open_mail(const std::wstring& to, const std::wstring& subject, const std::wstring& body) {
+    wchar_t cmd[1024];
+    DWORD n = 1024;
+    if (AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_COMMAND, L"mailto", L"open", cmd, &n) != S_OK || !cmd[0]) return false;
+    std::wstring b = body;
+    std::wstring nl;   // Zeilenumbrüche als \r\n
+    for (wchar_t c : b) { if (c == L'\r') continue; if (c == L'\n') nl += L'\r'; nl += c; }
+    const std::wstring url = L"mailto:" + to + L"?subject=" + url_encode(subject) + L"&body=" + url_encode(nl);
+    return (INT_PTR)ShellExecuteW(g_wnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+}
+
+// Mailprogramm ging nicht auf: Adresse und Text zum Markieren und Kopieren (kein Kopieren-Knopf)
+void mail_failed_dialog(const fs::path& out, const std::wstring& note) {
+    ui::Dialog d;
+    d.title = T(L"Fehler melden", L"Report a bug");
+    d.icon = IDI_WARNING_;
+    const bool zip = out.extension() == L".zip";
+    d.text = std::wstring(T(L"Das Mailprogramm konnte nicht automatisch geöffnet werden.\n\n"
+                            L"Bitte schick selbst eine E-Mail an die Adresse unten. Adresse und Text kannst du markieren und kopieren.\n\n",
+                            L"Your e-mail program could not be opened automatically.\n\n"
+                            L"Please send an e-mail yourself to the address below. You can select and copy the address and the text.\n\n")) +
+             (zip ? T(L"Häng unbedingt die Zip-Datei mit an:\n", L"Please attach the zip file:\n")
+                  : T(L"Häng unbedingt die Dateien aus diesem Ordner mit an:\n", L"Please attach the files from this folder:\n")) +
+             out.wstring();
+    d.copy = std::wstring(REPORT_TO) + (note.empty() ? L"" : L"\n\n" + note);
+    d.buttons[0] = L"OK";
+    d.ids[0] = IDOK;
+    ui::show(dlg_owner(), d);
+}
+
+// Logs, Einstellungen, PC-Infos als ZIP auf den Desktop (unter 10 MB, passt in eine E-Mail), dann Mailprogramm öffnen
 void report_bug() {
-    const std::wstring note = note_dialog();
+    std::wstring note;
+    if (!note_dialog(note)) return;
     SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32514)));   // Sanduhr
     std::error_code ec;
     SYSTEMTIME st;
@@ -1046,136 +1035,242 @@ void report_bug() {
     wchar_t stamp[32];
     swprintf(stamp, 32, L"%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     const std::wstring name = std::wstring(T(L"DIVA-Fehlerbericht-", L"DIVA-bug-report-")) + stamp;
-    const fs::path tmp = L.data / L"work" / L"report";   // temporär
+    const fs::path staging = L.data / L"work" / L"report";
     const std::string sys = system_info();
     int rc = -1;
     for (uintmax_t cap : {3u << 20, 1u << 20, 256u << 10}) {   // je Log; kleiner, bis die ZIP unter 9.5 MB ist
-        fs::remove_all(tmp, ec);
-        fs::create_directories(tmp / L"files", ec);
+        fs::remove_all(staging, ec);
+        fs::create_directories(staging / L"files", ec);
         for (auto& e : fs::directory_iterator(L.data / L"work", ec)) {
             const std::wstring ext = e.path().extension().wstring();
-            if (e.is_regular_file(ec) && (ext == L".log" || ext == L".txt")) copy_tail(e.path(), tmp / L"files" / e.path().filename(), cap);
+            if (e.is_regular_file(ec) && (ext == L".log" || ext == L".txt")) copy_tail(e.path(), staging / L"files" / e.path().filename(), cap);
         }
         for (const wchar_t* n : {L"settings.ini", L"launcher.ini"})
-            if (fs::exists(L.cfg / n, ec)) fs::copy_file(L.cfg / n, tmp / L"files" / n, fs::copy_options::overwrite_existing, ec);
-        std::ofstream(tmp / L"files" / L"system.txt", std::ios::binary) << sys;
-        if (!note.empty()) std::ofstream(tmp / L"files" / T(L"beschreibung.txt", L"description.txt"), std::ios::binary) << u8(note);
+            if (fs::exists(L.cfg / n, ec)) fs::copy_file(L.cfg / n, staging / L"files" / n, fs::copy_options::overwrite_existing, ec);
+        std::ofstream(staging / L"files" / L"system.txt", std::ios::binary) << sys;
+        if (!note.empty()) std::ofstream(staging / L"files" / T(L"beschreibung.txt", L"description.txt"), std::ios::binary) << u8(note);
         uintmax_t total = 0;
-        for (auto& e : fs::directory_iterator(tmp / L"files", ec)) total += e.file_size(ec);
+        for (auto& e : fs::directory_iterator(staging / L"files", ec)) total += e.file_size(ec);
         if (total > (10u << 20))   // zu groß: Log der vorherigen Runde weglassen
             for (auto& e : fs::directory_iterator(L.data / L"work", ec))
-                if (e.path().filename().wstring().ends_with(L".prev.log")) fs::remove(tmp / L"files" / e.path().filename(), ec);
+                if (e.path().filename().wstring().ends_with(L".prev.log")) fs::remove(staging / L"files" / e.path().filename(), ec);
         std::wstring names;
-        for (auto& e : fs::directory_iterator(tmp / L"files", ec)) {
+        for (auto& e : fs::directory_iterator(staging / L"files", ec)) {
             strip_user(e.path());
             names += L" " + q(e.path().filename().wstring());
         }
-        rc = run_hidden(q(tar_exe()) + L" -a -c -f report.zip -C files" + names, tmp, 120000);
-        if (rc != 0 || fs::file_size(tmp / L"report.zip", ec) < 9500000) break;
+        rc = run_hidden(q(tar_exe()) + L" -a -c -f report.zip -C files" + names, staging, 120000);
+        if (rc != 0 || fs::file_size(staging / L"report.zip", ec) < 9500000) break;
     }
     fs::path out = known_folder(FOLDERID_Desktop) / (name + L".zip");
-    if (rc == 0 && fs::exists(tmp / L"report.zip", ec)) {
-        fs::copy_file(tmp / L"report.zip", out, fs::copy_options::overwrite_existing, ec);
+    if (rc == 0 && fs::exists(staging / L"report.zip", ec)) {
+        fs::copy_file(staging / L"report.zip", out, fs::copy_options::overwrite_existing, ec);
         if (ec) out.clear();
     } else out.clear();
     if (out.empty()) {   // ohne tar.exe: Ordner statt ZIP
         out = known_folder(FOLDERID_Desktop) / name;
-        fs::copy(tmp / L"files", out, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        fs::copy(staging / L"files", out, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     }
-    fs::remove_all(tmp, ec);
+    fs::remove_all(staging, ec);
     SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
-    const std::wstring to = *REPORT_TO ? std::wstring(REPORT_TO) : std::wstring(T(L"(wird beim Alpha-Start bekannt gegeben)", L"(will be announced when the alpha starts)"));
-    msg(T(L"Fehlerbericht gespeichert:\n", L"Bug report saved:\n") + out.wstring() +
-            T(L"\n\nBitte schick diese Datei an: ", L"\n\nPlease send this file to: ") + to +
-            (note.empty() ? std::wstring(T(L"\n\nSchreib kurz dazu: Was hast du gemacht, was ist passiert, und was hättest du erwartet?",
-                                           L"\n\nPlease add a short note: what did you do, what happened, and what did you expect?"))
-                          : std::wstring()) +
-            T(L"\n\nDer Bericht enthält Logs, Einstellungen und Infos zu deinem PC (Windows, CPU, Grafikkarte), keine Spieldateien und keinen Benutzernamen.",
-              L"\n\nThe report contains logs, settings and info about your PC (Windows, CPU, graphics card), no game files and no user name."),
-        T(L"Fehler melden", L"Report a bug"), IDI_SUCCESS);
+    const std::wstring privacy = T(L"\n\nDer Bericht enthält Logs, Einstellungen und Infos zu deinem PC (Windows, CPU, Grafikkarte), keine Spieldateien und keinen Benutzernamen.",
+                                   L"\n\nThe report contains logs, settings and info about your PC (Windows, CPU, graphics card), no game files and no user name.");
     const std::wstring sel = L"/select,\"" + out.wstring() + L"\"";
-    ShellExecuteW(g_wnd, L"open", L"explorer.exe", sel.c_str(), nullptr, SW_SHOWNORMAL);
+    auto show_file = [&] { ShellExecuteW(g_wnd, L"open", L"explorer.exe", sel.c_str(), nullptr, SW_SHOWNORMAL); };
+    if (!*REPORT_TO) {   // ohne Adresse (eigener Bau): nur speichern
+        msg(T(L"Fehlerbericht gespeichert:\n", L"Bug report saved:\n") + out.wstring() + privacy, T(L"Fehler melden", L"Report a bug"), IDI_SUCCESS);
+        show_file();
+        return;
+    }
+    const bool zip = out.extension() == L".zip";
+    const std::wstring subject = L"DIVA PSP Recomp " + std::wstring(VERSION) + T(L": Fehlerbericht", L": bug report");
+    std::wstring body = note.size() > 1500 ? note.substr(0, 1500) + L" […]" : note;   // ganzer Text steht im Bericht
+    if (!body.empty()) body += L"\n\n";
+    body += (zip ? T(L"(Bitte hier die Datei ", L"(Please attach the file ") + out.filename().wstring() + T(L" vom Desktop anhängen.)", L" from your desktop here.)")
+                 : std::wstring(T(L"(Bitte hier die Dateien aus dem Ordner ", L"(Please attach the files from the folder ")) + out.filename().wstring() +
+                       T(L" auf dem Desktop anhängen.)", L" on your desktop here.)"));
+    if (open_mail(REPORT_TO, subject, body)) {
+        show_file();
+        msg(T(L"Fehlerbericht gespeichert:\n", L"Bug report saved:\n") + out.wstring() +
+                (zip ? T(L"\n\nDein Mailprogramm wurde geöffnet. Bitte häng die Zip-Datei an die E-Mail an und schick sie ab.",
+                         L"\n\nYour e-mail program was opened. Please attach the zip file to the e-mail and send it.")
+                     : T(L"\n\nDein Mailprogramm wurde geöffnet. Bitte häng die Dateien aus dem Ordner an die E-Mail an und schick sie ab.",
+                         L"\n\nYour e-mail program was opened. Please attach the files from the folder to the e-mail and send it.")) +
+                privacy,
+            T(L"Fehler melden", L"Report a bug"), IDI_SUCCESS);
+    } else {
+        mail_failed_dialog(out, note);
+        show_file();
+    }
+}
+
+// ---------------------------------------------------------------- Über (gegliedert wie Spiele-Credits)
+const int ABOUT_HEAD = 500, ABOUT_LINK = 501, ABOUT_DIM = 502, ABOUT_LICENSE = 510;
+bool g_about_done;
+
+fs::path license_file() {
+    std::error_code ec;
+    for (const fs::path& p : {L.root / L"LICENSE", L.root / L"src" / L"LICENSE", L.src / L"LICENSE"})
+        if (!p.empty() && fs::exists(p, ec)) return p;
+    return {};
+}
+
+LRESULT CALLBACK about_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
+    switch (um) {
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        if (id == ABOUT_LINK && HIWORD(wp) == STN_CLICKED)
+            ShellExecuteW(w, L"open", L"https://thenounproject.com/creator/paulina_tesoroni/", nullptr, nullptr, SW_SHOWNORMAL);
+        else if (id == ABOUT_LICENSE) {
+            const fs::path p = license_file();
+            if (!p.empty()) ShellExecuteW(w, L"open", L"notepad.exe", q(p).c_str(), nullptr, SW_SHOWNORMAL);
+        } else if (id == IDOK || id == IDCANCEL) {
+            EnableWindow(g_wnd, TRUE);
+            DestroyWindow(w);
+        }
+        return 0;
+    }
+    case WM_SETCURSOR:
+        if (GetDlgCtrlID((HWND)wp) == ABOUT_LINK) { SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649))); return TRUE; }   // Hand
+        break;
+    case WM_CTLCOLORSTATIC: {
+        const int id = GetDlgCtrlID((HWND)lp);
+        SetBkMode((HDC)wp, TRANSPARENT);
+        SetTextColor((HDC)wp, id == ABOUT_LINK ? (g_dark ? RGB(96, 165, 250) : RGB(0, 95, 184)) : id == ABOUT_HEAD || id == ABOUT_DIM ? ui::theme.dim : g_fg);
+        return (LRESULT)g_bg_brush;
+    }
+    case WM_CTLCOLORBTN:
+        SetBkMode((HDC)wp, TRANSPARENT);
+        return (LRESULT)g_bg_brush;
+    case WM_DRAWITEM:
+        ui::draw_button((DRAWITEMSTRUCT*)lp, g_font);
+        return TRUE;
+    case WM_ERASEBKGND: {
+        RECT rc;
+        GetClientRect(w, &rc);
+        FillRect((HDC)wp, &rc, g_bg_brush);
+        return 1;
+    }
+    case WM_CLOSE: SendMessageW(w, WM_COMMAND, IDOK, 0); return 0;
+    case WM_DESTROY: g_about_done = true; return 0;
+    }
+    return DefWindowProcW(w, um, wp, lp);
 }
 
 void about() {
-    std::wstring t = L"DIVA PSP Recomp " + std::wstring(VERSION) +
-                     T(L"\n\nDie PSP-Spiele Hatsune Miku: Project DIVA, statisch recompiliert und nativ unter Windows.\n"
-                       L"Kein Emulator. Keine Spieldateien enthalten: Du brauchst deine eigene Kopie.\n\n"
-                       L"Lead-Developer: (Name folgt)\nTester: (Namen folgen)\n\n"
-                       L"Lizenz: CC BY-NC 4.0 (eigener Code), Teile von Dritten mit eigener Lizenz (siehe LICENSE).\n"
-                       L"Icons: Paulina T, Set \"Iconic Vocal Synth Songs\", Noun Project, CC BY 3.0 (angepasst).\n"
-                       L"Hatsune Miku © Crypton Future Media, INC. www.piapro.net\n"
-                       L"Inoffizielles Fan-Projekt: kein Produkt von SEGA oder Crypton Future Media, nicht von ihnen unterstützt. "
-                       L"Keine Spieldateien enthalten; du brauchst deine eigene Kopie.\n\n"
-                       L"Daten: ",
-                       L"\n\nThe PSP games Hatsune Miku: Project DIVA, statically recompiled and running natively on Windows.\n"
-                       L"Not an emulator. No game files included: you need your own copy.\n\n"
-                       L"Lead developer: (name to follow)\nTesters: (names to follow)\n\n"
-                       L"License: CC BY-NC 4.0 (own code), third-party parts under their own licenses (see LICENSE).\n"
-                       L"Icons: Paulina T, set \"Iconic Vocal Synth Songs\", Noun Project, CC BY 3.0 (modified).\n"
-                       L"Hatsune Miku © Crypton Future Media, INC. www.piapro.net\n"
-                       L"Unofficial fan project: not a product of SEGA or Crypton Future Media, not endorsed by them. "
-                       L"No game files included; you need your own copy.\n\n"
-                       L"Data: ") +
-                     L.data.wstring() + T(L"\nSpielstände: ", L"\nSave data: ") + L.saves.wstring();
-    // Danksagungen, aufklappbar
-    const wchar_t* thanks = T(
-        L"Danke an alle, auf deren Arbeit dieses Projekt aufbaut:\n\n"
-        L"• PPSSPP (Henrik Rydgård und Mitwirkende, GPL 2.0 oder neuer): Vorbild und Nachschlagewerk für das Verhalten der "
-        L"PSP-Systemfunktionen, Rückgabewerte und Grafikformate; die Liste der Funktionskennungen (NIDs); der ATRAC3-Decoder "
-        L"in der Form aus PPSSPP. PPSSPP ist auch das Werkzeug, mit dem du die entschlüsselte EBOOT.BIN aus deinem Spiel speicherst.\n"
-        L"• FFmpeg (LGPL 2.1 oder neuer): ATRAC3/ATRAC3plus-Decoder für den Ton der Videos (third_party/at3_standalone).\n"
-        L"• xBRZ von Zenju (GPL 3): Hochskalierung der Texturen (third_party/xbrz, Fassung aus PPSSPP).\n"
-        L"• SDL3 (Sam Lantinga und Mitwirkende, zlib-Lizenz): Controller (PlayStation, Xbox, Switch und viele mehr).\n"
-        L"• llvm-mingw (Martin Storsjö) mit LLVM/Clang (Apache 2.0 mit LLVM-Ausnahme) und mingw-w64: der Compiler, der das Spiel "
-        L"auf deinem PC baut.\n"
-        L"• CMake (Kitware, BSD-3-Clause): steuert den Bau.\n"
-        L"• Ghidra (NSA, Apache 2.0) mit dem Allegrex-Plugin ghidra-allegrex (kotcrab, Apache 2.0): Analyse des Spielcodes "
-        L"während der Entwicklung.\n"
-        L"• pspdev / PSPSDK mit GCC und newlib (Open Source): Bau des eigenen Latenz-Tests für die PSP.\n"
-        L"• Python (Python Software Foundation): Hilfsskripte für Analyse und Setup.\n"
-        L"• Microsoft Windows: Direct3D 11 (Grafik), WASAPI (Ton), Media Foundation (Videos), WinHTTP (Updates), "
-        L"Schriften Segoe UI und Segoe MDL2 Assets.\n"
-        L"• Icons: Paulina T, Set \"Iconic Vocal Synth Songs\", Noun Project, CC BY 3.0 (angepasst).\n"
-        L"• Die PSP-Homebrew- und Emulations-Community, deren jahrelange Arbeit das Wissen über die PSP überhaupt erst "
-        L"möglich gemacht hat.\n\n"
-        L"Hatsune Miku: Project DIVA © SEGA. Hatsune Miku © Crypton Future Media, INC. www.piapro.net\n"
-        L"Lizenztexte: Datei LICENSE und die Ordner der jeweiligen Projekte im Installationsordner (src\\third_party, tools).",
-        L"Thanks to everyone whose work this project builds on:\n\n"
-        L"• PPSSPP (Henrik Rydgård and contributors, GPL 2.0 or later): model and reference for the behavior of the PSP system "
-        L"functions, return values and graphics formats; the list of function IDs (NIDs); the ATRAC3 decoder in the form used by "
-        L"PPSSPP. PPSSPP is also the tool you use to save the decrypted EBOOT.BIN from your game.\n"
-        L"• FFmpeg (LGPL 2.1 or later): ATRAC3/ATRAC3plus decoder for the sound of the videos (third_party/at3_standalone).\n"
-        L"• xBRZ by Zenju (GPL 3): texture upscaling (third_party/xbrz, version from PPSSPP).\n"
-        L"• SDL3 (Sam Lantinga and contributors, zlib license): controllers (PlayStation, Xbox, Switch and many more).\n"
-        L"• llvm-mingw (Martin Storsjö) with LLVM/Clang (Apache 2.0 with LLVM exception) and mingw-w64: the compiler that builds "
-        L"the game on your PC.\n"
-        L"• CMake (Kitware, BSD-3-Clause): drives the build.\n"
-        L"• Ghidra (NSA, Apache 2.0) with the Allegrex plugin ghidra-allegrex (kotcrab, Apache 2.0): analysis of the game code "
-        L"during development.\n"
-        L"• pspdev / PSPSDK with GCC and newlib (open source): building our own latency test for the PSP.\n"
-        L"• Python (Python Software Foundation): helper scripts for analysis and setup.\n"
-        L"• Microsoft Windows: Direct3D 11 (graphics), WASAPI (sound), Media Foundation (videos), WinHTTP (updates), "
-        L"fonts Segoe UI and Segoe MDL2 Assets.\n"
-        L"• Icons: Paulina T, set \"Iconic Vocal Synth Songs\", Noun Project, CC BY 3.0 (modified).\n"
-        L"• The PSP homebrew and emulation community, whose years of work made knowing the PSP possible in the first place.\n\n"
-        L"Hatsune Miku: Project DIVA © SEGA. Hatsune Miku © Crypton Future Media, INC. www.piapro.net\n"
-        L"License texts: file LICENSE and the folders of each project in the installation folder (src\\third_party, tools).");
-    TASKDIALOGCONFIG tc = {sizeof tc};
-    tc.hwndParent = g_wnd;
-    tc.hInstance = GetModuleHandleW(nullptr);
-    tc.dwFlags = TDF_USE_HICON_MAIN | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_EXPAND_FOOTER_AREA;
-    tc.dwCommonButtons = TDCBF_OK_BUTTON;
-    tc.pszWindowTitle = T(L"Über", L"About");
-    tc.hMainIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_ABOUT), IMAGE_ICON, 32, 32, 0);
-    tc.pszContent = t.c_str();
-    tc.pszExpandedInformation = thanks;
-    tc.pszCollapsedControlText = T(L"Open Source und Danksagungen anzeigen", L"Show open source and acknowledgements");
-    tc.pszExpandedControlText = T(L"Open Source und Danksagungen ausblenden", L"Hide open source and acknowledgements");
-    tc.cxWidth = 300;   // Dialog-Einheiten
-    using Fn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
-    if (!fn || FAILED(fn(&tc, nullptr, nullptr, nullptr))) msg(t + L"\n\n" + thanks, T(L"Über", L"About"), IDI_ABOUT);
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = about_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"DivaAbout";
+        RegisterClassW(&wc);
+        reg = true;
+    }
+    static HFONT f_title = CreateFontW(-32, 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT f_head = CreateFontW(-12, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT f_name = CreateFontW(-18, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT f_link = CreateFontW(-18, 0, 0, 0, FW_SEMIBOLD, 0, TRUE, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT f_body = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    static HFONT f_small = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    struct Item { HFONT f; int id; std::wstring t; int gap; };   // gap = Abstand davor
+    const std::wstring ver = std::wstring(T(L"Version ", L"Version ")) + VERSION;
+    const Item items[] = {
+        {f_title, 0, L"DIVA PSP Recomp", 0},
+        {f_body, ABOUT_DIM, ver, 0},
+        {f_body, 0, T(L"Hatsune Miku: Project DIVA für die PSP, statisch recompiliert und nativ unter Windows.",
+                      L"Hatsune Miku: Project DIVA for the PSP, statically recompiled and running natively on Windows."), 8},
+        {f_head, ABOUT_HEAD, L"LEAD DEVELOPER", 18},
+        {f_name, 0, L"Simulant235", 2},
+        {f_head, ABOUT_HEAD, T(L"OPEN SOURCE – DANKE AN", L"OPEN SOURCE – THANKS TO"), 18},
+        {f_body, 0,
+         T(L"PPSSPP – Henrik Rydgård und Mitwirkende (GPL 2.0+)\n"
+           L"FFmpeg – ATRAC3-Decoder für den Ton der Videos (LGPL 2.1+)\n"
+           L"xBRZ – Zenju, Texturfilter (GPL 3)\n"
+           L"SDL3 – Sam Lantinga und Mitwirkende, Controller (zlib)\n"
+           L"llvm-mingw – Martin Storsjö, mit LLVM/Clang und mingw-w64\n"
+           L"CMake – Kitware (BSD-3-Clause)\n"
+           L"Ghidra – NSA, mit ghidra-allegrex von kotcrab (Apache 2.0)\n"
+           L"pspdev / PSPSDK – Werkzeuge für die PSP-Entwicklung\n"
+           L"und die PSP-Homebrew- und Emulations-Community",
+           L"PPSSPP – Henrik Rydgård and contributors (GPL 2.0+)\n"
+           L"FFmpeg – ATRAC3 decoder for the sound of the videos (LGPL 2.1+)\n"
+           L"xBRZ – Zenju, texture filter (GPL 3)\n"
+           L"SDL3 – Sam Lantinga and contributors, controllers (zlib)\n"
+           L"llvm-mingw – Martin Storsjö, with LLVM/Clang and mingw-w64\n"
+           L"CMake – Kitware (BSD-3-Clause)\n"
+           L"Ghidra – NSA, with ghidra-allegrex by kotcrab (Apache 2.0)\n"
+           L"pspdev / PSPSDK – tools for PSP development\n"
+           L"and the PSP homebrew and emulation community"),
+         4},
+        {f_head, ABOUT_HEAD, L"ICONS", 18},
+        {f_link, ABOUT_LINK, L"Paulina Tesoroni", 2},
+        {f_body, 0, T(L"Set „Iconic Vocal Synth Songs“, Noun Project, CC BY 3.0 (angepasst)",
+                      L"Set “Iconic Vocal Synth Songs”, Noun Project, CC BY 3.0 (modified)"), 0},
+        {f_head, ABOUT_HEAD, T(L"LIZENZ", L"LICENSE"), 18},
+        {f_body, 0, T(L"GNU GPL v3 · © 2026 Simulant235 · Datei LICENSE\nTeile von Dritten behalten ihre eigene Lizenz (src\\third_party, tools).",
+                      L"GNU GPL v3 · © 2026 Simulant235 · file LICENSE\nThird-party parts keep their own licenses (src\\third_party, tools)."), 4},
+        {f_small, ABOUT_DIM, T(L"Inoffizielles Fan-Projekt, kein Produkt von SEGA oder Crypton Future Media. Keine Spieldateien enthalten.\n"
+                               L"Hatsune Miku: Project DIVA © SEGA · Hatsune Miku © Crypton Future Media, INC. www.piapro.net",
+                               L"Unofficial fan project, not a product of SEGA or Crypton Future Media. No game files included.\n"
+                               L"Hatsune Miku: Project DIVA © SEGA · Hatsune Miku © Crypton Future Media, INC. www.piapro.net"), 20},
+    };
+    const int W = 640, M = 24, tw = W - 2 * M;
+    int hs[std::size(items)], ch = 20;
+    std::wstring txt[std::size(items)];
+    for (size_t i = 0; i < std::size(items); i++) {
+        txt[i] = ui::wrap_text(items[i].f, items[i].t, tw - 6);
+        hs[i] = ui::detail::text_height(items[i].f, txt[i].c_str(), tw, DT_CENTER) + 2;
+        ch += items[i].gap + hs[i];
+    }
+    ch += 24 + 34 + 18;
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    RECT r = {0, 0, W, ch};
+    AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
+    RECT o, wa;
+    GetWindowRect(g_wnd, &o);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const int ww = r.right - r.left, wh = r.bottom - r.top;
+    const int x = (o.left + o.right - ww) / 2, y = std::clamp<int>((o.top + o.bottom - wh) / 2, wa.top, std::max<int>(wa.top, wa.bottom - wh));
+    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DivaAbout", T(L"Über", L"About"), style, x, y, ww, wh, g_wnd, nullptr,
+                             GetModuleHandleW(nullptr), nullptr);
+    ui::dark_caption(w);
+    int cy = 20;
+    for (size_t i = 0; i < std::size(items); i++) {
+        cy += items[i].gap;
+        int cx = M, cw = tw;
+        if (items[i].id == ABOUT_LINK) {   // klickbar nur über dem Namen
+            cw = ui::detail::text_width(items[i].f, items[i].t.c_str()) + 4;
+            cx = (W - cw) / 2;
+        }
+        HWND c = CreateWindowExW(0, L"STATIC", txt[i].c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER | SS_NOPREFIX | SS_EDITCONTROL | (items[i].id == ABOUT_LINK ? SS_NOTIFY : 0),
+                                 cx, cy, cw, hs[i], w, (HMENU)(INT_PTR)items[i].id, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(c, WM_SETFONT, (WPARAM)items[i].f, TRUE);
+        cy += hs[i];
+    }
+    auto btn = [&](const wchar_t* t, int bx, int bw, int id, DWORD extra) {
+        HWND b = CreateWindowExW(0, L"BUTTON", t, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ui::square_style(L"BUTTON", extra), bx, ch - 52, bw, 34, w,
+                                 (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        return ui::square(b, extra);
+    };
+    HWND ok;
+    if (!license_file().empty()) {
+        btn(T(L"Lizenz anzeigen", L"Show license"), W / 2 - 170, 160, ABOUT_LICENSE, 0);
+        ok = btn(L"OK", W / 2 + 10, 160, IDOK, BS_DEFPUSHBUTTON);
+    } else ok = btn(L"OK", (W - 160) / 2, 160, IDOK, BS_DEFPUSHBUTTON);
+    g_about_done = false;
+    EnableWindow(g_wnd, FALSE);
+    ShowWindow(w, SW_SHOW);
+    SetFocus(ok);
+    MSG m;
+    while (!g_about_done) {
+        if (GetMessageW(&m, nullptr, 0, 0) <= 0) { PostQuitMessage((int)m.wParam); break; }
+        if (!IsDialogMessageW(w, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+    EnableWindow(g_wnd, TRUE);
+    SetForegroundWindow(g_wnd);
 }
 
 // ---------------------------------------------------------------- Deinstallieren
@@ -1250,7 +1345,7 @@ bool uninstall_all() {
               L"Deine ISO-Dateien bleiben unberührt.",
               L"Uninstall DIVA PSP Recomp completely?\n\nAll installed games, settings and the shortcuts will be deleted. "
               L"Your ISO files are not touched."),
-            T(L"Launcher deinstallieren", L"Uninstall launcher"), IDI_UNINSTALL, MB_YESNO | MB_DEFBUTTON2) != IDYES)
+            T(L"Alles deinstallieren", L"Uninstall everything"), IDI_UNINSTALL, MB_YESNO | MB_DEFBUTTON2) != IDYES)
         return false;
     std::error_code ec;
     const bool has_saves = fs::exists(L.saves, ec) && !fs::is_empty(L.saves, ec);
@@ -1260,14 +1355,14 @@ bool uninstall_all() {
                               L.saves.wstring() +
                               T(L"\nNein: Spielstände werden ebenfalls gelöscht (nicht rückgängig zu machen).",
                                 L"\nNo: save data is deleted as well (cannot be undone)."),
-                          T(L"Launcher deinstallieren", L"Uninstall launcher"), IDI_WARNING_, MB_YESNOCANCEL);
+                          T(L"Alles deinstallieren", L"Uninstall everything"), IDI_WARNING_, MB_YESNOCANCEL);
         if (a == IDCANCEL) return false;
         keep_saves = a == IDYES;
     }
     // nur der eigene Ordner
     if (L.data.filename() != L"DIVA PSP Recomp" || L.data.parent_path() != known_folder(FOLDERID_LocalAppData)) {
         msg(T(L"Unerwarteter Installationsordner, es wird nichts gelöscht:\n", L"Unexpected install folder, nothing is deleted:\n") +
-                L.data.wstring(), T(L"Launcher deinstallieren", L"Uninstall launcher"), IDI_ERROR_);
+                L.data.wstring(), T(L"Alles deinstallieren", L"Uninstall everything"), IDI_ERROR_);
         return false;
     }
     const bool installed = is_installed();
@@ -1291,7 +1386,7 @@ bool uninstall_all() {
     }
     msg(keep_saves ? T(L"Deinstalliert. Deine Spielstände liegen weiter in\n", L"Uninstalled. Your save data is still in\n") + L.saves.wstring()
                    : std::wstring(T(L"Deinstalliert.", L"Uninstalled.")),
-        T(L"Launcher deinstallieren", L"Uninstall launcher"), IDI_SUCCESS);
+        T(L"Alles deinstallieren", L"Uninstall everything"), IDI_SUCCESS);
     if (g_wnd) DestroyWindow(g_wnd);
     return true;
 }
@@ -1313,18 +1408,24 @@ bool uninstall_all() {
 void show_disclaimer(bool on_start) {
     if (on_start && g_state[L"disclaimer_hide"] == L"1") return;
     const bool hide = notice(g_wnd, L"DIVA PSP Recomp", DISCLAIMER_TITLE, DISCLAIMER_TEXT,
-                             on_start ? T(L"Nicht erneut anzeigen", L"Don't show again") : nullptr);
+                             on_start ? T(L"Nicht mehr anzeigen", L"Don't show again") : nullptr);
     if (on_start && hide) { g_state[L"disclaimer_hide"] = L"1"; save_state(); }
+}
+
+std::wstring privacy_text() {
+    return T(L"Kurz zum Datenschutz:\n\n"
+             L"Der Launcher sucht auf GitHub nach Updates. Dabei sieht GitHub deine IP-Adresse, sonst wird nichts übertragen.\n\n"
+             L"\"Fehler melden\" legt eine ZIP mit Logs, Einstellungen und PC-Infos (Windows, CPU, Grafikkarte) auf deinen Desktop "
+             L"und öffnet dein Mailprogramm. Verschickt wird nichts automatisch, nur wenn du die E-Mail selbst abschickst.",
+             L"A quick note on privacy:\n\n"
+             L"The launcher checks GitHub for updates. GitHub sees your IP address, nothing else is sent.\n\n"
+             L"\"Report a bug\" puts a ZIP with logs, settings and PC info (Windows, CPU, graphics card) on your desktop and opens your "
+             L"e-mail program. Nothing is sent automatically, only if you send the e-mail yourself.");
 }
 
 // Design anwenden (Farben, Titelleiste, DarkMode_*-Themes, Menüs, Bilder)
 void apply_theme() {
-    const std::wstring t = g_state[L"theme"];
-    g_dark = t == L"dark" || (t != L"light" && system_prefers_dark());
-    g_bg = g_dark ? RGB(32, 32, 32) : RGB(255, 255, 255);
-    g_fg = g_dark ? RGB(240, 240, 240) : RGB(0, 0, 0);
-    if (g_bg_brush) DeleteObject(g_bg_brush);
-    g_bg_brush = CreateSolidBrush(g_bg);
+    init_theme_colors();
     const BOOL dark = g_dark;
     DwmSetWindowAttribute(g_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     if (HMODULE ux = GetModuleHandleW(L"uxtheme.dll")) {   // dunkle Kontextmenüs
@@ -1339,7 +1440,9 @@ void apply_theme() {
         if (_wcsicmp(cls, L"ComboBox") == 0) SetWindowTheme(c, g_dark ? L"DarkMode_CFD" : nullptr, nullptr);
         else if (_wcsicmp(cls, L"Button") == 0 || _wcsicmp(cls, L"msctls_progress32") == 0)
             SetWindowTheme(c, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+        else if (_wcsicmp(cls, L"Edit") == 0) SetWindowTheme(c, g_dark ? L"DarkMode_CFD" : nullptr, nullptr);
     }
+    if (g_tip) SetWindowTheme(g_tip, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);   // dunkle Tooltips
     const int k = g_dark ? 1 : 0;
     for (int i = 0; i < 3; i++) g_img_game[i] = g_img_dark[k][i];
     g_img_loading = g_img_dark[k][3];
@@ -1744,7 +1847,18 @@ std::wstring prepare_update(const UpdateInfo& u) {
     return {};
 }
 
-// Pflicht-Box, kein Abbrechen
+// Pflicht-Box: nur ein Knopf, kein X, kein Esc
+void update_dialog(const std::wstring& text) {
+    ui::Dialog d;
+    d.title = L"DIVA PSP Recomp";
+    d.head = T(L"Update verfügbar", L"Update available");
+    d.text = text;
+    d.buttons[0] = T(L"Update installieren", L"Install update");
+    d.ids[0] = IDOK;
+    d.cancel = -1;
+    ui::show(dlg_owner(), d);
+}
+
 void show_update_box(UpdateInfo* u) {
     std::unique_ptr<UpdateInfo> own(u);
     if (g_update_shown.exchange(true)) return;
@@ -1754,25 +1868,12 @@ void show_update_box(UpdateInfo* u) {
                                   T(L" (Entwickler-Build: kein automatisches Update)", L" (developer build: no automatic update)")).c_str());
         return;
     }
-    const std::wstring text = T(L"Neue Version: ", L"New version: ") + tag + T(L"  (installiert: ", L"  (installed: ") + VERSION + L")\n\n" +
-                              T(L"Das Update ist für die Alpha nötig und dauert meist nur ein paar Minuten. Danach wird das Spiel neu gebaut. "
+    const std::wstring text = T(L"Neue Version: ", L"New version: ") + tag + T(L" (installiert: ", L" (installed: ") + VERSION + L")\n\n" +
+                              T(L"Das Update dauert meist nur ein paar Minuten. Danach wird das Spiel neu gebaut. "
                                 L"Deine Spielstände und Einstellungen bleiben erhalten.",
-                                L"This update is required for the alpha and usually takes only a few minutes. Afterwards the game is rebuilt. "
+                                L"The update usually takes only a few minutes. Afterwards the game is rebuilt. "
                                 L"Your save data and settings are kept.");
-    TASKDIALOG_BUTTON btn = {1000, T(L"Update installieren", L"Install update")};
-    TASKDIALOGCONFIG tc = {sizeof tc};
-    tc.hwndParent = g_wnd;
-    tc.hInstance = GetModuleHandleW(nullptr);
-    tc.dwFlags = TDF_USE_HICON_MAIN | TDF_POSITION_RELATIVE_TO_WINDOW;   // kein X, kein Esc
-    tc.pszWindowTitle = L"DIVA PSP Recomp";
-    tc.hMainIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_SUCCESS), IMAGE_ICON, 32, 32, 0);
-    tc.pszMainInstruction = T(L"Update verfügbar", L"Update available");
-    tc.pszContent = text.c_str();
-    tc.cButtons = 1;
-    tc.pButtons = &btn;
-    using Fn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
-    if (!fn || FAILED(fn(&tc, nullptr, nullptr, nullptr))) msg(text, T(L"Update verfügbar", L"Update available"), IDI_SUCCESS);
+    update_dialog(text);
     // Launcher gesperrt, Fortschritt in der Statuszeile
     g_busy = true;
     refresh_tiles();
@@ -1787,6 +1888,21 @@ void show_update_box(UpdateInfo* u) {
     }).detach();
 }
 
+// F12 + F1 zusammen, während die Neubau-Meldung offen ist: Meldung schließen, Neubau überspringen.
+// Timer am Hauptfenster (läuft auch in der Schleife des Dialogs), prüft die echten Tasten ohne Fokus.
+bool g_skip_rebuild = false;
+void CALLBACK skip_rebuild_timer(HWND, UINT, UINT_PTR, DWORD) {
+    static const bool test = GetEnvironmentVariableW(L"DIVA_TEST_SKIP_REBUILD", nullptr, 0) > 0;
+    if (g_skip_rebuild || !(test || ((GetAsyncKeyState(VK_F12) & 0x8000) && (GetAsyncKeyState(VK_F1) & 0x8000)))) return;
+    g_skip_rebuild = true;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM) -> BOOL {
+        wchar_t c[32];
+        GetClassNameW(h, c, 32);
+        if (IsWindowVisible(h) && (wcscmp(c, L"DivaDialog") == 0 || wcscmp(c, L"#32770") == 0)) PostMessageW(h, WM_COMMAND, IDOK, 0);
+        return TRUE;
+    }, 0);
+}
+
 // Spiele mit anderer Bau-Version neu bauen (gemerkte ISO)
 void rebuild_outdated() {
     if (g_busy) return;
@@ -1794,9 +1910,19 @@ void rebuild_outdated() {
     for (int i = 0; i < 3; i++) {
         if (!GAMES[i].supported || !game_ready(i) || g_state[std::wstring(L"built_") + GAMES[i].key] == VERSION) continue;
         const std::wstring iso = game_iso(i);
+        g_skip_rebuild = false;
+        constexpr UINT_PTR SKIP_TIMER = 0x5D1;
+        const UINT_PTR tm = SetTimer(g_wnd, SKIP_TIMER, 50, skip_rebuild_timer);
         msg(std::wstring(GAMES[i].title) + T(L" wurde mit einer älteren Version gebaut und wird jetzt neu gebaut (dauert ein paar Minuten).",
                                              L" was built with an older version and is rebuilt now (takes a few minutes)."),
             L"DIVA PSP Recomp", IDI_WARNING_);
+        if (tm) KillTimer(g_wnd, SKIP_TIMER);
+        if (g_skip_rebuild) {   // F12 + F1: nicht neu bauen, nächstes Spiel
+            g_state[std::wstring(L"built_") + GAMES[i].key] = VERSION;
+            save_state();
+            SetWindowTextW(g_status, (std::wstring(GAMES[i].title) + T(L": Neubau übersprungen (F12 + F1).", L": rebuild skipped (F12 + F1).")).c_str());
+            continue;
+        }
         if (!iso.empty() && fs::exists(iso, ec)) start_build(i, iso);
         else {
             msg(T(L"Die ISO wurde verschoben oder gelöscht. Bitte wähle sie neu aus.", L"The ISO was moved or deleted. Please select it again."),
@@ -1827,6 +1953,7 @@ LRESULT CALLBACK risk_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DRAWITEM: {   // grau, bis das Wort stimmt, dann rot
         auto* di = (DRAWITEMSTRUCT*)lp;
+        if (di->CtlID != IDOK) { ui::draw_button(di, g_font); return TRUE; }   // Abbrechen: eckiger Knopf wie überall
         const bool down = di->itemState & ODS_SELECTED;
         const COLORREF bg = !d.armed ? (g_dark ? RGB(70, 70, 70) : RGB(204, 204, 204)) : down ? RGB(150, 25, 15) : RGB(196, 43, 28);
         HBRUSH br = CreateSolidBrush(bg);
@@ -1888,14 +2015,15 @@ bool risk_dialog() {
     const BOOL dark = g_dark;
     DwmSetWindowAttribute(w, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     auto ctl = [&](const wchar_t* cls, const wchar_t* text, DWORD st, int x, int y, int cw, int ch, int id, HFONT f) {
-        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | st, x, y, cw, ch, w, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | ui::square_style(cls, st), x, y, cw, ch, w, (HMENU)(INT_PTR)id,
+                                 GetModuleHandleW(nullptr), nullptr);
         SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
-        return c;
+        return ui::square(c, st);
     };
     HWND icon = ctl(L"STATIC", L"", SS_ICON, 20, 22, 32, 32, 0, g_font);
     SendMessageW(icon, STM_SETICON, (WPARAM)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_WARNING_), IMAGE_ICON, 32, 32, 0), 0);
     ctl(L"STATIC", T(L"AUF EIGENES RISIKO", L"AT YOUR OWN RISK"), 0, 68, 22, 490, 32, 0, d.head);
-    ctl(L"STATIC", T(L"Damit baut der Launcher auch eine Fassung des Spiels, die er nicht kennt (andere Version, Region oder "
+    ctl(L"STATIC", ui::wrap_text(g_font, T(L"Damit baut der Launcher auch eine Fassung des Spiels, die er nicht kennt (andere Version, Region oder "
                      L"anderer Patch). Das ist nur für Bastler gedacht.\n\n"
                      L"Mögliche Folgen: Das Spiel stürzt ab, verhält sich falsch oder beschädigt deine Spielstände. "
                      L"Bitte melde Fehler nur mit einer unterstützten Fassung.\n\n"
@@ -1904,15 +2032,12 @@ bool risk_dialog() {
                      L"or patch). This is only meant for tinkerers.\n\n"
                      L"What can happen: the game crashes, behaves wrongly or damages your save data. "
                      L"Please only report bugs with a supported version.\n\n"
-                     L"Back up your save data first. To turn it on, type RISK:"),
-        0, 68, 62, 490, 176, 0, g_font);
+                     L"Back up your save data first. To turn it on, type RISK:"), 484).c_str(),
+        SS_NOPREFIX, 68, 62, 490, 176, 0, g_font);
     d.edit = ctl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 68, 244, 220, 28, 3, g_font);
     d.ok = ctl(L"BUTTON", T(L"Ja, auf eigenes Risiko", L"Yes, at my own risk"), BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 68, 296, 220, 36, IDOK, g_font);
-    HWND cancel = ctl(L"BUTTON", T(L"Abbrechen", L"Cancel"), WS_TABSTOP, 438, 296, 120, 36, IDCANCEL, g_font);
-    if (g_dark) {
-        SetWindowTheme(cancel, L"DarkMode_Explorer", nullptr);
-        SetWindowTheme(d.edit, L"DarkMode_CFD", nullptr);
-    }
+    ctl(L"BUTTON", T(L"Abbrechen", L"Cancel"), WS_TABSTOP, 438, 296, 120, 36, IDCANCEL, g_font);
+    if (g_dark) SetWindowTheme(d.edit, L"DarkMode_CFD", nullptr);
     EnableWindow(g_wnd, FALSE);
     ShowWindow(w, SW_SHOW);
     SetFocus(d.edit);
@@ -1930,21 +2055,23 @@ bool risk_dialog() {
 
 // ---------------------------------------------------------------- Aufbau
 HWND mk(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT font, std::vector<HWND>* page) {
-    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | style, x, y, w, h, g_wnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | ui::square_style(cls, style), x, y, w, h, g_wnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr),
+                             nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
     if (page) page->push_back(c);
-    return c;
+    return ui::square(c, style);   // Knöpfe und Klapplisten eckig
 }
 
 HWND mk_combo(const wchar_t* label, int y, const wchar_t* const* items, int n, int id, std::vector<HWND>* page) {
-    mk(L"STATIC", label, 0, 40, y + 4, 200, 24, 0, g_font, page);
+    mk(L"STATIC", label, SS_NOTIFY, 40, y + 4, 200, 24, 0, g_font, page);   // SS_NOTIFY: Tooltip auch über dem Text
     HWND cb = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 250, y, 420, 300, id, g_font, page);
     for (int i = 0; i < n; i++) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)items[i]);
     return cb;
 }
 
-enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ, ID_SCALE, ID_XBRZ_LVL,
-       ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL, ID_SOON_R, ID_SOON_S, ID_SOON_F, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
+enum { ID_TILE = 100, ID_SETTINGS = 200, ID_SAVES, ID_REPORT, ID_ABOUT, ID_SAVE, ID_BACK, ID_XBRZ,
+       ID_UNINST_GAME, ID_DEL_SAVES, ID_UNINST_ALL, ID_THEME, ID_XBRZ_LABEL, ID_LANG, ID_LAT, ID_LAT_LABEL, ID_LAT_RESET, ID_UNKNOWN, ID_UNKNOWN_LABEL,
+       ID_RENDERER, ID_SCALE, ID_FPS, ID_WIDE, ID_EXCL, ID_EXCL_LABEL, ID_FULL, ID_FULL_LABEL,
        ID_WIRE, ID_WIRE_LABEL, ID_MOUSE, ID_MOUSE_LABEL, ID_KEYS, ID_KEY_SAVE, ID_KEY_BACK, ID_KEY_RESET, ID_OPEN_DIR, ID_HINTS, ID_SURVIVAL, ID_SURVIVAL_LABEL, ID_TAB_A = 850, ID_KEY_A = 1000, ID_PAD_A = 1100 };
 
 // Kacheln 1st, 2nd, Extend nebeneinander (2nd und Extend gesperrt: in Arbeit)
@@ -1959,7 +2086,7 @@ void build_ui() {
         g_font_icon = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe MDL2 Assets");
         g_font_bold = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     }
-    const std::wstring title = L"DIVA PSP Recomp   " + std::wstring(VERSION);
+    const std::wstring title = L"DIVA PSP Recomp " + std::wstring(VERSION);
     g_title = mk(L"STATIC", title.c_str(), WS_VISIBLE, 30, 20, 700, 40, 0, g_font_big, nullptr);
     for (int i = 0; i < 3; i++) {
         const int x = tile_x(i);
@@ -1972,13 +2099,14 @@ void build_ui() {
     g_status = mk(L"STATIC", T(L"Tipp: ISO-Datei einfach ins Fenster ziehen.", L"Tip: just drag the ISO file into this window."), WS_VISIBLE,
                   70, 326, 660, 44, 0, g_font, &g_main_ctl);
     g_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | PBS_MARQUEE, 30, 400, 700, 14, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    g_btn_settings = mk(L"BUTTON", T(L"Einstellungen", L"Settings"), WS_VISIBLE | WS_TABSTOP, 30, 444, 130, 36, ID_SETTINGS, g_font, &g_main_ctl);
-    g_btn_report = mk(L"BUTTON", T(L"Fehler melden", L"Report a bug"), WS_VISIBLE | WS_TABSTOP, 600, 444, 130, 36, ID_REPORT, g_font, &g_main_ctl);
+    g_btn_settings = mk(L"BUTTON", T(L"Einstellungen", L"Settings"), WS_VISIBLE | WS_TABSTOP, 30, 444, 140, 36, ID_SETTINGS, g_font, &g_main_ctl);
+    g_btn_about = mk(L"BUTTON", T(L"Über", L"About"), WS_VISIBLE | WS_TABSTOP, 180, 444, 140, 36, ID_ABOUT, g_font, &g_main_ctl);
+    g_btn_report = mk(L"BUTTON", T(L"Fehler melden", L"Report a bug"), WS_VISIBLE | WS_TABSTOP, 590, 444, 140, 36, ID_REPORT, g_font, &g_main_ctl);
 
-    // Seite Einstellungen: Tabs (Grafik, Spielen, Launcher, Deinstallieren, Modding), darunter Speichern/Zurück.
+    // Seite Einstellungen: Tabs (Grafik, Steuerung, Launcher, Deinstallieren, Modding), darunter Speichern/Zurück.
     // g_set_ctl = immer sichtbar auf der Seite, g_tab_ctl[i] = nur im Tab i (show_set_controls).
     {
-        const wchar_t* names[SET_TABS] = {T(L"Grafik", L"Graphics"), T(L"Spielen", L"Gameplay"), L"Launcher", T(L"Deinstallieren", L"Uninstall"), L"Modding"};
+        const wchar_t* names[SET_TABS] = {T(L"Grafik", L"Graphics"), T(L"Steuerung", L"Controls"), L"Launcher", T(L"Deinstallieren", L"Uninstall"), L"Modding"};
         for (int i = 0; i < SET_TABS; i++)
             g_tab_btn[i] = mk(L"BUTTON", names[i], WS_TABSTOP | BS_OWNERDRAW, 30 + i * 116, 72, 116, 34, ID_TAB_A + i, g_font, &g_set_ctl);
     }
@@ -1986,16 +2114,16 @@ void build_ui() {
     std::vector<HWND>* const tg = &g_tab_ctl[0];
     const wchar_t* renderers[] = {T(L"CPU (Software)", L"CPU (software)"), T(L"Direct3D 11 (Grafikkarte)", L"Direct3D 11 (graphics card)"),
                                   T(L"Direct3D 11 WARP (ohne Grafikkarte)", L"Direct3D 11 WARP (no graphics card)")};
-    g_cb_renderer = mk_combo(L"Renderer", 130, renderers, 3, ID_SOON_R, tg);
+    g_cb_renderer = mk_combo(L"Renderer", 130, renderers, 3, ID_RENDERER, tg);
     const wchar_t* scales[] = {L"1×  480×272 (Original)", L"2×  960×544", L"3×  1440×816", L"4×  1920×1088 (1080p)", L"6×  2880×1632 (1440p)",
                                L"8×  3840×2176 (4K)"};
-    g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 166, scales, 6, ID_SOON_S, tg);
+    g_cb_scale = mk_combo(T(L"Auflösung (intern)", L"Resolution (internal)"), 166, scales, 6, ID_SCALE, tg);
     const wchar_t* fps_names[] = {L"30 (Original)", L"60", L"120", L"240"};
-    g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 202, fps_names, 4, ID_SOON_F, tg);
+    g_cb_fps = mk_combo(T(L"Bilder pro Sekunde", L"Frames per second"), 202, fps_names, 4, ID_FPS, tg);
     SetWindowPos(g_cb_fps, nullptr, 0, 0, 150, 300, SWP_NOMOVE | SWP_NOZORDER);
     // Breitbild rechts daneben: mehr 3D-Szene sichtbar, 2D bleibt unverzerrt (nur Direct3D 11)
-    mk(L"STATIC", T(L"Breitbild", L"Widescreen"), 0, 420, 206, 100, 24, 0, g_font, tg);
-    g_cb_wide = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 520, 202, 150, 300, 0, g_font, tg);
+    mk(L"STATIC", T(L"Breitbild", L"Widescreen"), SS_NOTIFY, 420, 206, 100, 24, 0, g_font, tg);
+    g_cb_wide = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 520, 202, 150, 300, ID_WIDE, g_font, tg);
     {
         const wchar_t* wide_names[] = {T(L"Aus (Original)", L"Off (original)"), L"16:9", L"21:9", L"32:9"};
         for (const wchar_t* t : wide_names) SendMessageW(g_cb_wide, CB_ADDSTRING, 0, (LPARAM)t);
@@ -2006,7 +2134,7 @@ void build_ui() {
     g_ck_wire = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 284, 18, 24, ID_WIRE, g_font, tg);
     mk(L"STATIC", L"Wireframe", SS_NOTIFY, 62, 286, 186, 24, ID_WIRE_LABEL, g_font, tg);
 
-    // --- Tab Spielen
+    // --- Tab Steuerung
     std::vector<HWND>* const tp = &g_tab_ctl[1];
     g_ck_full = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 130, 18, 24, ID_FULL, g_font, tp);
     mk(L"STATIC", T(L"Im Vollbild starten", L"Start in fullscreen"), SS_NOTIFY, 62, 132, 600, 24, ID_FULL_LABEL, g_font, tp);
@@ -2021,7 +2149,14 @@ void build_ui() {
     g_ck_survival = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 238, 18, 24, ID_SURVIVAL, g_font, tp);
     mk(L"STATIC", T(L"Überlebensmodus (Lebensbalken sinkt nicht)", L"Survival mode (life bar never drops)"), SS_NOTIFY, 62, 240, 600, 24,
        ID_SURVIVAL_LABEL, g_font, tp);
-    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 40, 282, 230, 30, ID_KEYS, g_font, tp);
+    // Feste Latenz Taste->Bild (Häkchen, 50..500 ms, Standard 50), Knopf setzt auf 50 zurück
+    g_ck_latency = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 274, 18, 24, ID_LAT, g_font, tp);
+    mk(L"STATIC", T(L"Feste Latenz (ms)", L"Fixed latency (ms)"), SS_NOTIFY, 62, 276, 160, 24, ID_LAT_LABEL, g_font, tp);
+    g_ed_latency = mk(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_CENTER, 226, 271, 64, 26, 0, g_font, tp);
+    SendMessageW(g_ed_latency, EM_SETLIMITTEXT, 3, 0);
+    SendMessageW(g_ed_latency, EM_SETCUEBANNER, TRUE, (LPARAM)std::to_wstring(LATENCY_DEFAULT).c_str());
+    g_btn_lat_reset = mk(L"BUTTON", L"\xE895", WS_TABSTOP | BS_PUSHBUTTON, 296, 271, 28, 26, ID_LAT_RESET, g_font_icon, tp);   // zwei Pfeile im Kreis
+    mk(L"BUTTON", T(L"Tastenbelegung …", L"Key bindings …"), WS_TABSTOP, 40, 318, 230, 30, ID_KEYS, g_font, tp);
 
     // --- Tab Launcher
     std::vector<HWND>* const tl = &g_tab_ctl[2];
@@ -2038,16 +2173,17 @@ void build_ui() {
 
     // --- Tab Deinstallieren
     std::vector<HWND>* const tu = &g_tab_ctl[3];
-    mk(L"STATIC", T(L"Das Spiel oder den ganzen Launcher entfernen. Du wirst vorher noch einmal gefragt.",
-                    L"Remove the game or the whole launcher. You will be asked again first."),
+    mk(L"STATIC", T(L"Ein Spiel, deine Spielstände oder alles entfernen. Du wirst vorher noch einmal gefragt.",
+                    L"Remove a game, your save data or everything. You will be asked again first."),
        0, 40, 128, 690, 24, 0, g_font, tu);
     g_btn_uninst_game = mk(L"BUTTON", T(L"Spiel deinstallieren …", L"Uninstall game …"), WS_TABSTOP, 40, 168, 220, 30, ID_UNINST_GAME, g_font, tu);
-    g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren", L"Uninstall everything"), WS_TABSTOP | BS_OWNERDRAW, 270, 168, 230, 30, ID_UNINST_ALL,
+    g_btn_del_saves = mk(L"BUTTON", T(L"Spielstände löschen …", L"Delete save data …"), WS_TABSTOP, 270, 168, 220, 30, ID_DEL_SAVES, g_font, tu);
+    g_btn_uninst_all = mk(L"BUTTON", T(L"Alles deinstallieren …", L"Uninstall everything …"), WS_TABSTOP | BS_OWNERDRAW, 500, 168, 220, 30, ID_UNINST_ALL,
                           g_font, tu);
 
     // --- immer da
-    g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_SAVE, g_font, &g_set_ctl);
-    g_btn_back = mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_BACK, g_font, &g_set_ctl);
+    g_btn_save = mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 444, 140, 36, ID_SAVE, g_font, &g_set_ctl);
+    g_btn_back = mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 180, 444, 140, 36, ID_BACK, g_font, &g_set_ctl);
 
     // Seite Tastenbelegung
     mk(L"STATIC", T(L"Tastenbelegung (alle Spiele)", L"Key bindings (all games)"), 0, 30, 70, 600, 30, 0, g_font_tile, &g_key_ctl);
@@ -2070,9 +2206,80 @@ void build_ui() {
         }
     }
     g_key_status = mk(L"STATIC", L"", 0, 40, 428, 690, 20, 0, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 450, 160, 36, ID_KEY_SAVE, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 210, 450, 160, 36, ID_KEY_BACK, g_font, &g_key_ctl);
-    mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 390, 450, 160, 36, ID_KEY_RESET, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Speichern", L"Save"), WS_TABSTOP | BS_DEFPUSHBUTTON, 30, 444, 140, 36, ID_KEY_SAVE, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Zurück", L"Back"), WS_TABSTOP, 180, 444, 140, 36, ID_KEY_BACK, g_font, &g_key_ctl);
+    mk(L"BUTTON", T(L"Standard", L"Defaults"), WS_TABSTOP, 590, 444, 140, 36, ID_KEY_RESET, g_font, &g_key_ctl);
+
+    // Tooltips: kurze Erklärung zu jedem Häkchen und jeder Auswahl (auch über dem Text daneben)
+    g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+                            CW_USEDEFAULT, CW_USEDEFAULT, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(g_tip, TTM_SETMAXTIPWIDTH, 0, 340);
+    {   // Tooltips ohne runde Ecken (Windows 11), passend zu den eckigen Knöpfen
+        const DWORD pref = 1;   // DWMWCP_DONOTROUND
+        DwmSetWindowAttribute(g_tip, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof pref);
+    }
+    SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 30000);
+    auto tip = [](std::initializer_list<HWND> ctls, const wchar_t* text) {
+        for (HWND c : ctls) {
+            if (!c) continue;
+            TOOLINFOW ti = {};
+            ti.cbSize = sizeof ti;
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = g_wnd;
+            ti.uId = (UINT_PTR)c;
+            ti.lpszText = (LPWSTR)text;
+            SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        }
+    };
+    auto with_label = [](HWND c) { return GetWindow(c, GW_HWNDPREV); };   // Text links vom Auswahlfeld
+    auto label = [](int id) { return GetDlgItem(g_wnd, id); };
+    tip({g_cb_renderer, with_label(g_cb_renderer)},
+        T(L"Womit das Spiel gezeichnet wird. Direct3D 11 nutzt die Grafikkarte und ist meist die beste Wahl. "
+          L"WARP und CPU sind nur für PCs ohne passende Grafikkarte.",
+          L"How the game is drawn. Direct3D 11 uses the graphics card and is usually the best choice. "
+          L"WARP and CPU are only for PCs without a suitable graphics card."));
+    tip({g_cb_scale, with_label(g_cb_scale)},
+        T(L"Wie scharf das Bild berechnet wird. Höher ist schärfer, braucht aber mehr Leistung der Grafikkarte.",
+          L"How sharp the picture is rendered. Higher is sharper but needs more graphics card power."));
+    tip({g_cb_fps, with_label(g_cb_fps)},
+        T(L"Wie oft pro Sekunde ein neues Bild kommt. 30 ist wie auf der PSP; mehr wirkt flüssiger.",
+          L"How many new pictures per second. 30 is like on the PSP; more looks smoother."));
+    tip({g_cb_wide, with_label(g_cb_wide)},
+        T(L"Zeigt links und rechts mehr von der 3D-Szene. Menüs und Schrift bleiben unverzerrt. Nur mit Direct3D 11.",
+          L"Shows more of the 3D scene on the left and right. Menus and text stay undistorted. Direct3D 11 only."));
+    tip({g_ck_xbrz, label(ID_XBRZ_LABEL)},
+        T(L"Glättet die Kanten der Original-Texturen (klassischer Pixelfilter). Nur mit Direct3D 11.",
+          L"Smooths the edges of the original textures (classic pixel filter). Direct3D 11 only."));
+    tip({g_ck_wire, label(ID_WIRE_LABEL)},
+        T(L"Spaßmodus: 3D-Modelle werden nur als Gitterlinien gezeichnet. Das Spiel bleibt spielbar. Nur mit Direct3D 11.",
+          L"Fun mode: 3D models are drawn as grid lines only. The game stays playable. Direct3D 11 only."));
+    tip({g_ck_full, label(ID_FULL_LABEL)},
+        T(L"Das Spiel startet gleich im Vollbild. Im Spiel wechselst du jederzeit mit F11.",
+          L"The game starts in fullscreen right away. In the game, F11 switches at any time."));
+    tip({g_ck_mouse, label(ID_MOUSE_LABEL)},
+        T(L"Spielen mit der Maus: Linksklick = Kreis, Rechtsklick = Kreuz, Mausrad = hoch/runter.",
+          L"Play with the mouse: left click = circle, right click = cross, wheel = up/down."));
+    tip({g_ck_excl, label(ID_EXCL_LABEL)},
+        T(L"Das Spiel nutzt die Soundkarte allein: etwas weniger Verzögerung beim Ton, andere Programme sind solange stumm.",
+          L"The game uses the sound card on its own: slightly less audio delay, other apps are muted meanwhile."));
+    tip({g_ck_survival, label(ID_SURVIVAL_LABEL)},
+        T(L"Der Lebensbalken sinkt nicht, ein Song kann nicht verloren gehen. Gut zum Üben schwerer Stellen.",
+          L"The life bar never drops, so you cannot fail a song. Good for practicing hard parts."));
+    tip({g_ck_latency, label(ID_LAT_LABEL), g_ed_latency},
+        T(L"Hält die Zeit vom Tastendruck bis zum Bild immer gleich lang (50 bis 500 ms, Standard 50). "
+          L"So liegt der Song genau auf deinen Knopfdrücken. Schafft dein PC den Wert nicht, wird er ignoriert.",
+          L"Keeps the time from button press to picture always the same (50 to 500 ms, default 50). "
+          L"The song then lines up exactly with your button presses. If your PC cannot reach the value, it is ignored."));
+    tip({g_btn_lat_reset}, T(L"Auf Standard (50 ms) zurücksetzen", L"Reset to default (50 ms)"));
+    tip({g_cb_theme, with_label(g_cb_theme)},
+        T(L"Hell, dunkel oder wie in Windows eingestellt. Gilt sofort.", L"Light, dark or as set in Windows. Applies right away."));
+    tip({g_cb_lang, with_label(g_cb_lang)},
+        T(L"Sprache des Launchers. Gilt sofort.", L"Language of the launcher. Applies right away."));
+    tip({g_ck_unknown, label(ID_UNKNOWN_LABEL)},
+        T(L"Baut auch eine Fassung des Spiels, die der Launcher nicht kennt. Nur für Bastler, auf eigenes Risiko.",
+          L"Also builds a version of the game the launcher does not know. Only for tinkerers, at your own risk."));
+    for (HWND c : g_key_pad)
+        tip({c}, T(L"Welche Controller-Taste diesen PSP-Knopf auslöst.", L"Which controller button triggers this PSP button."));
 
     refresh_tiles();
 }
@@ -2114,9 +2321,32 @@ void paint(HDC dc) {
     }
 }
 
+// Einstellungen verlassen (Zurück, Fenster schließen): bei Änderungen fragen. false = bleiben
+bool confirm_leave_settings(bool force = false) {
+    if (!force && !settings_dirty()) return true;
+    ui::Dialog d;
+    d.title = T(L"Einstellungen", L"Settings");
+    d.icon = IDI_WARNING_;
+    d.text = T(L"Du hast Einstellungen geändert, aber noch nicht gespeichert.\n\nÄnderungen speichern?",
+               L"You changed settings but did not save them yet.\n\nSave the changes?");
+    d.buttons[0] = T(L"Speichern", L"Save");
+    d.buttons[1] = T(L"Nicht speichern", L"Don't save");
+    d.buttons[2] = T(L"Abbrechen", L"Cancel");
+    d.ids[0] = IDYES; d.ids[1] = IDNO; d.ids[2] = IDCANCEL;
+    d.cancel = 2;
+    const int r = ui::show(dlg_owner(), d);
+    if (r == IDCANCEL) return false;
+    if (r == IDYES) {
+        g_capture_row = -1;
+        save_settings_ui();
+        SetWindowTextW(g_status, T(L"Einstellungen gespeichert.", L"Settings saved."));
+    }
+    return true;
+}
+
 LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
     switch (um) {
-    case WM_DRAWITEM: {   // Tabs der Einstellungen; schwarzer Knopf mit weißem Text ("Alles deinstallieren")
+    case WM_DRAWITEM: {   // Tabs der Einstellungen; schwarzer Knopf mit weißem Text ("Alles deinstallieren"); sonst eckige Knöpfe
         auto* d = (DRAWITEMSTRUCT*)lp;
         if (d->CtlID >= ID_TAB_A && d->CtlID < ID_TAB_A + SET_TABS) {
             const bool sel = (int)d->CtlID - ID_TAB_A == g_set_tab;
@@ -2139,7 +2369,8 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             if (d->itemState & ODS_FOCUS) { RECT f = d->rcItem; InflateRect(&f, -3, -3); f.bottom -= 2; DrawFocusRect(d->hDC, &f); }
             return TRUE;
         }
-        if (d->CtlID != ID_UNINST_ALL) break;
+        if (d->CtlType != ODT_BUTTON) break;
+        if (d->CtlID != ID_UNINST_ALL) { ui::draw_button(d, g_font); return TRUE; }   // alle anderen Knöpfe: eckig
         const bool down = d->itemState & ODS_SELECTED, focus = d->itemState & ODS_FOCUS;
         HBRUSH bg = CreateSolidBrush(down ? RGB(60, 60, 60) : RGB(0, 0, 0));
         FillRect(d->hDC, &d->rcItem, bg);
@@ -2171,14 +2402,6 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         FillRect((HDC)wp, &rc, g_bg_brush);
         return 1;
     }
-    case WM_NOTIFY: {
-        auto* nm = (NMHDR*)lp;
-        if (nm->hwndFrom == g_tip && nm->code == TTN_GETDISPINFOW && nm->idFrom == TIP_LAT_HELP) {
-            ((NMTTDISPINFOW*)lp)->lpszText = (LPWSTR)g_lat_help;
-            return 0;
-        }
-        break;
-    }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
@@ -2198,7 +2421,7 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         } else if (id == ID_TAB_A + MODDING_TAB) modding_notice();
         else if (id >= ID_TAB_A && id < ID_TAB_A + SET_TABS) set_tab(id - ID_TAB_A);
         else if (id == ID_SETTINGS) show_page(true);
-        else if (id == ID_BACK) show_page(false);
+        else if (id == ID_BACK) { if (confirm_leave_settings()) show_page(false); }
         else if (id == ID_SAVE) { save_settings_ui(); show_page(false); SetWindowTextW(g_status, T(L"Einstellungen gespeichert.", L"Settings saved.")); }
         else if (id == ID_LANG && HIWORD(wp) == CBN_SELCHANGE) {   // Sprache sofort, Seite neu aufbauen
             const bool en = SendMessageW(g_cb_lang, CB_GETCURSEL, 0, 0) == 1;
@@ -2219,9 +2442,10 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
             save_state();
             apply_theme();
         } else if (id == ID_LAT_RESET) {
-            SetWindowTextW(g_ed_latency, L"");   // leer = Standard
+            SetWindowTextW(g_ed_latency, std::to_wstring(LATENCY_DEFAULT).c_str());
         } else if (id == ID_LAT) {
             const bool on = SendMessageW(g_ck_latency, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (on && GetWindowTextLengthW(g_ed_latency) == 0) SetWindowTextW(g_ed_latency, std::to_wstring(LATENCY_DEFAULT).c_str());   // Standard 50
             EnableWindow(g_ed_latency, on);
             EnableWindow(g_btn_lat_reset, on);
         } else if (id == ID_LAT_LABEL && HIWORD(wp) == STN_CLICKED) {
@@ -2366,14 +2590,78 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT um, WPARAM wp, LPARAM lp) {
         } else if (ok) rebuild_outdated();   // nur nach Erfolg, sonst Endlosschleife
         return 0;
     }
-    case WM_CLOSE:   // beim Schließen speichern
-        if (g_settings_page) save_settings_ui();
+    case WM_CLOSE:   // ungespeicherte Einstellungen: fragen
+        if (!confirm_leave_settings()) return 0;
         break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(w, um, wp, lp);
+}
+
+// ---------------------------------------------------------------- Testmodus --screenshot
+//   "DIVA Launcher.exe" --screenshot <datei.bmp> --page <seite> [--lang de|en] [--theme light|dark]
+// zeigt die Seite bzw. das Fenster, speichert es als BMP und beendet sich. DIVA_DATA_DIR = eigener Datenordner.
+using ui::save_window_bmp;
+void pump_ms(DWORD ms) {
+    const ULONGLONG end = GetTickCount64() + ms;
+    MSG m;
+    while (GetTickCount64() < end) {
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(10);
+    }
+}
+std::wstring g_shot_file;   // Fenster: Bild des obersten eigenen Fensters, dann schließen (Timer im modalen Fenster)
+void CALLBACK shot_popup_timer(HWND, UINT, UINT_PTR id, DWORD) {
+    HWND p = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM lp) -> BOOL {
+        if (h != g_wnd && IsWindowVisible(h) && (GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) { *(HWND*)lp = h; return FALSE; }
+        return TRUE;
+    }, (LPARAM)&p);
+    if (!p) return;
+    KillTimer(nullptr, id);
+    save_window_bmp(p, g_shot_file, false);
+    PostMessageW(p, WM_CLOSE, 0, 0);
+    PostMessageW(p, WM_COMMAND, IDOK, 0);
+}
+int screenshot_page(const std::wstring& file, const std::wstring& page) {
+    ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+    UpdateWindow(g_wnd);
+    static const wchar_t* tabs[] = {L"graphics", L"controls", L"launcher", L"uninstall"};
+    int tab = -1;
+    for (int i = 0; i < 4; i++) if (page == tabs[i]) tab = i;
+    if (tab >= 0) { show_page(true); set_tab(tab); }
+    else if (page == L"keys") { show_page(true); show_key_page(true); }
+    else if (page != L"home") {   // Fenster
+        g_shot_file = file;
+        pump_ms(300);
+        SetTimer(nullptr, 0, 400, shot_popup_timer);
+        if (page == L"about") about();
+        else if (page == L"disclaimer") show_disclaimer(true);
+        else if (page == L"privacy") msg(privacy_text(), T(L"Datenschutz", L"Privacy"), IDI_ABOUT);
+        else if (page == L"message") msg(T(L"Die ISO wurde verschoben oder gelöscht. Bitte wähle sie neu aus.", L"The ISO was moved or deleted. Please select it again."),
+                                         T(L"Spielen", L"Play"), IDI_ERROR_);
+        else if (page == L"unsaved") { show_page(true); confirm_leave_settings(true); }
+        else if (page == L"note") { std::wstring n; note_dialog(n); }
+        else if (page == L"mailfail") mail_failed_dialog(known_folder(FOLDERID_Desktop) / L"DIVA-Fehlerbericht-20261219-120000.zip",
+                                                         T(L"Beim Song X stürzt das Spiel nach dem Laden ab.", L"The game crashes after loading song X."));
+        else if (page == L"update") update_dialog(T(L"Neue Version: 0.8.0 (installiert: ", L"New version: 0.8.0 (installed: ") + std::wstring(VERSION) + L")");
+        else if (page == L"risk") risk_dialog();
+        else if (page == L"wire") wire_notice();
+        else if (page == L"modding") modding_notice();
+        else if (page == L"saves") delete_saves();
+        else if (page == L"uninstall_all") uninstall_all();
+        else if (page == L"crash") msg(T(L"Das Spiel wurde unerwartet beendet (Code 0xC0000005).\n\nJetzt einen Fehlerbericht erstellen?",
+                                         L"The game closed unexpectedly (code 0xC0000005).\n\nCreate a bug report now?"), T(L"Absturz", L"Crash"), IDI_ERROR_, MB_YESNO);
+        pump_ms(200);
+        DestroyWindow(g_wnd);
+        return 0;
+    }
+    pump_ms(500);
+    const bool ok = save_window_bmp(g_wnd, file, true);
+    DestroyWindow(g_wnd);
+    return ok ? 0 : 1;
 }
 
 } // namespace
@@ -2389,8 +2677,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                            {IDP_GAME_1ST_W, IDP_GAME_2ND_W, IDP_GAME_EXTEND_W, IDP_LOADING_W, IDP_WARNING_W}};
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < 5; i++) g_img_dark[k][i] = load_png(ids[k][i]);
+    std::wstring shot, shot_page = L"home", shot_lang, shot_theme;   // Testmodus --screenshot
+    {
+        int argc = 0;
+        wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        for (int i = 1; i + 1 < argc; i++) {
+            if (wcscmp(argv[i], L"--screenshot") == 0) shot = argv[++i];
+            else if (wcscmp(argv[i], L"--page") == 0) shot_page = argv[++i];
+            else if (wcscmp(argv[i], L"--lang") == 0) shot_lang = argv[++i];
+            else if (wcscmp(argv[i], L"--theme") == 0) shot_theme = argv[++i];
+        }
+        LocalFree(argv);
+    }
     find_layout();
+    if (!shot.empty()) {
+        wchar_t dd[MAX_PATH];
+        if (GetEnvironmentVariableW(L"DIVA_DATA_DIR", dd, MAX_PATH)) {
+            L.data = dd;
+            L.saves = L.data / L"saves";
+            L.cfg = L.data / L"config";
+            std::error_code ec;
+            fs::create_directories(L.cfg, ec);
+            fs::create_directories(L.saves, ec);
+        }
+    }
     g_state = read_kv(L.cfg / L"launcher.ini");
+    if (!shot.empty()) {
+        if (!shot_lang.empty()) g_state[L"lang"] = shot_lang;
+        if (!shot_theme.empty()) g_state[L"theme"] = shot_theme;
+    }
     {   // Sprache: gespeichert, sonst Windows (de -> de, sonst en)
         const std::wstring lang = g_state[L"lang"];
         g_en = lang == L"en" || (lang != L"de" && PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_GERMAN);
@@ -2420,6 +2735,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         updated = argc == 2 && wcscmp(argv[1], L"--updated") == 0;
         LocalFree(argv);
     }
+    init_theme_colors();
     WNDCLASSW wc = {};
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = inst;
@@ -2431,10 +2747,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RECT rc = {0, 0, 760, 504};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&rc, style, FALSE);
-    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"DIVA PSP Recomp", style, CW_USEDEFAULT, CW_USEDEFAULT,
+    const std::wstring caption = L"DIVA PSP Recomp " + std::wstring(VERSION);
+    g_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, caption.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
                             rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
     build_ui();
     apply_theme();
+    if (!shot.empty()) return screenshot_page(shot, shot_page);
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);
     if (updated) {   // nach update.cmd
@@ -2451,20 +2769,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                       L" did not work (launcher file locked?). Details: work\\update-log.txt. It will be tried again."),
                 L"DIVA PSP Recomp", IDI_ERROR_);
     }
+    show_disclaimer(true);   // Fan-Projekt-Hinweis, bis "Nicht mehr anzeigen"
     if (g_state[L"privacy_seen"] != L"1") {   // einmalig: Hinweis Netz
-        msg(T(L"Kurz zum Datenschutz:\n\n"
-              L"- Beim Start fragt das Programm die Uhrzeit bei pool.ntp.org ab (für das Ende der Alpha).\n"
-              L"- Der Launcher sucht auf GitHub nach Updates.\n"
-              L"Dabei sehen diese Server deine IP-Adresse, sonst wird nichts übertragen.\n\n"
-              L"\"Fehler melden\" legt eine ZIP mit Logs, Einstellungen und PC-Infos (Windows, CPU, Grafikkarte) auf deinen "
-              L"Desktop. Sie wird nicht automatisch verschickt, nur wenn du sie selbst schickst.",
-              L"A quick note on privacy:\n\n"
-              L"- At startup the program asks pool.ntp.org for the time (for the end of the alpha).\n"
-              L"- The launcher checks GitHub for updates.\n"
-              L"These servers see your IP address, nothing else is sent.\n\n"
-              L"\"Report a bug\" puts a ZIP with logs, settings and PC info (Windows, CPU, graphics card) on your desktop. "
-              L"It is never sent automatically, only if you send it yourself."),
-            T(L"Datenschutz", L"Privacy"), IDI_ABOUT);
+        msg(privacy_text(), T(L"Datenschutz", L"Privacy"), IDI_ABOUT);
         g_state[L"privacy_seen"] = L"1";
         save_state();
     }

@@ -1,4 +1,4 @@
-// Setup ohne Admin, T41/T87
+// Setup ohne Admin, T41/T87; Design wie der Launcher (hell/dunkel nach Windows)
 // Exe = Stub + angehängtes ZIP (make_setup.py):
 //   [setup-stub.exe][paket.zip]["DIVAPKG1"][Größe des Pakets, 8 Byte LE]
 // Ziel %LOCALAPPDATA%\DIVA PSP Recomp; games\ saves\ config\ work\ bleiben, der Rest wird ersetzt. Entpackt mit tar.exe
@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "launcher_res.h"
+#include "ui_dialog.h"
 
 #ifdef _MSC_VER
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -39,12 +40,12 @@ const wchar_t* const UNINSTALL_KEY = L"Software\\Microsoft\\Windows\\CurrentVers
 bool g_en = false;
 const wchar_t* T(const wchar_t* de, const wchar_t* en) { return g_en ? en : de; }
 
-HWND g_wnd, g_text, g_status, g_progress, g_ck_desktop, g_btn_ok, g_btn_cancel, g_btn_de, g_btn_en;
+HWND g_wnd, g_text, g_status, g_progress, g_ck_desktop, g_lbl_desktop, g_btn_ok, g_btn_cancel, g_btn_de, g_btn_en;
 HFONT g_font, g_font_big;
 std::atomic<bool> g_running{false};
 bool g_done = false;
 const UINT WM_STATUS = WM_APP + 1, WM_FINISHED = WM_APP + 2;
-enum { ID_OK = 100, ID_CANCEL, ID_DESKTOP, ID_DE, ID_EN };
+enum { ID_OK = 100, ID_CANCEL, ID_DESKTOP, ID_DESKTOP_LABEL, ID_DE, ID_EN };
 
 fs::path known_folder(REFKNOWNFOLDERID id) {
     PWSTR p = nullptr;
@@ -161,7 +162,6 @@ std::wstring install(bool desktop) {
     if (rc != 0 || !fs::exists(dir / L"DIVA Launcher.exe", ec))
         return T(L"Das Entpacken ist fehlgeschlagen (tar.exe, Code ", L"Unpacking failed (tar.exe, code ") + std::to_wstring(rc) +
                T(L"). Windows 10 Version 1803 oder neuer wird benötigt.", L"). Windows 10 version 1803 or newer is required.");
-    // Links + Apps-Eintrag
     {   // Sprache aus dem Setup für den Launcher übernehmen
         const fs::path ini = dir / L"config" / L"launcher.ini";
         fs::create_directories(ini.parent_path(), ec);
@@ -177,6 +177,7 @@ std::wstring install(bool desktop) {
         if (!done) all += std::string("lang = ") + (g_en ? "en" : "de") + "\n";
         std::ofstream(ini) << all;
     }
+    // Links + Apps-Eintrag
     post_status(T(L"Verknüpfungen anlegen …", L"Creating shortcuts …"));
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const fs::path exe = dir / L"DIVA Launcher.exe";
@@ -200,24 +201,22 @@ std::wstring install(bool desktop) {
 }
 
 HWND mk(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT font) {
-    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, g_wnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | ui::square_style(cls, style), x, y, w, h, g_wnd, (HMENU)(INT_PTR)id,
+                             GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
-    return c;
+    return ui::square(c, style);   // Knöpfe eckig wie im Launcher
 }
 
 std::wstring setup_text() {
-    return T(L"Installiert nach:\n", L"Installs to:\n") + install_dir().wstring() +
-           T(L"\n\nKeine Admin-Rechte nötig, etwa 1 GB Speicherplatz. Spiele, Spielstände und Einstellungen einer früheren "
-             L"Installation bleiben erhalten. Spieldateien sind nicht enthalten: Du brauchst deine eigene ISO.",
-             L"\n\nNo admin rights needed, about 1 GB of disk space. Games, save data and settings of an earlier installation "
-             L"are kept. No game files are included: you need your own ISO.");
+    return T(L"Installiert den DIVA Launcher. Damit spielst du Project DIVA 1st mit deiner eigenen ISO auf dem PC.",
+             L"Installs the DIVA Launcher. It lets you play Project DIVA 1st on your PC with your own ISO.");
 }
 
 // Sprache umschalten: alle Texte neu setzen, gewählte Sprache als gedrückter (gesperrter) Knopf
 void set_lang(bool en) {
     g_en = en;
-    SetWindowTextW(g_text, setup_text().c_str());
-    SetWindowTextW(g_ck_desktop, T(L"Verknüpfung auf dem Desktop anlegen", L"Create a desktop shortcut"));
+    SetWindowTextW(g_text, ui::wrap_text(g_font, setup_text(), 500).c_str());
+    SetWindowTextW(g_lbl_desktop, T(L"Verknüpfung auf dem Desktop anlegen", L"Create a desktop shortcut"));
     SetWindowTextW(g_btn_ok, g_done ? T(L"Launcher starten", L"Start launcher") : T(L"Installieren", L"Install"));
     SetWindowTextW(g_btn_cancel, g_done ? T(L"Schließen", L"Close") : T(L"Abbrechen", L"Cancel"));
     if (g_done) SetWindowTextW(g_status, T(L"Fertig! DIVA PSP Recomp ist installiert.", L"Done! DIVA PSP Recomp is installed."));
@@ -240,10 +239,24 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
-        SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
-        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+        SetBkMode((HDC)wp, TRANSPARENT);
+        SetTextColor((HDC)wp, ui::theme.fg);
+        SetBkColor((HDC)wp, ui::theme.bg);
+        return (LRESULT)ui::theme.brush;
+    case WM_ERASEBKGND: {
+        RECT rc;
+        GetClientRect(w, &rc);
+        FillRect((HDC)wp, &rc, ui::theme.brush);
+        return 1;
+    }
+    case WM_DRAWITEM:   // eckige Knöpfe (hell und dunkel)
+        ui::draw_button((DRAWITEMSTRUCT*)lp, g_font);
+        return TRUE;
     case WM_COMMAND:
-        if (LOWORD(wp) == ID_OK) {
+        if (LOWORD(wp) == ID_DESKTOP_LABEL && HIWORD(wp) == STN_CLICKED) {   // Text neben dem Häkchen klickbar
+            if (IsWindowEnabled(g_ck_desktop))
+                SendMessageW(g_ck_desktop, BM_SETCHECK, SendMessageW(g_ck_desktop, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
+        } else if (LOWORD(wp) == ID_OK) {
             if (!g_done) start_install();
             else {   // "Launcher starten"
                 ShellExecuteW(w, L"open", (install_dir() / L"DIVA Launcher.exe").c_str(), nullptr, install_dir().c_str(), SW_SHOWNORMAL);
@@ -272,7 +285,13 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             SetFocus(g_btn_ok);
         } else {
             SetWindowTextW(g_status, T(L"Installation fehlgeschlagen.", L"Installation failed."));
-            MessageBoxW(w, err->c_str(), L"DIVA PSP Recomp Setup", MB_ICONERROR | MB_OK);
+            ui::Dialog d;
+            d.title = L"DIVA PSP Recomp Setup";
+            d.text = *err;
+            d.icon = IDI_ERROR_;
+            d.buttons[0] = L"OK";
+            d.ids[0] = IDOK;
+            ui::show(w, d);
             EnableWindow(g_btn_ok, TRUE);
             EnableWindow(g_btn_cancel, TRUE);
             EnableWindow(g_ck_desktop, TRUE);
@@ -293,6 +312,8 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_en = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_GERMAN;
+    std::wstring shot, shot_theme;   // Testmodus: --screenshot <datei.bmp> [--lang de|en] [--theme light|dark] [--error]
+    bool shot_error = false;
     {   // --silent [--no-desktop]: Exit-Code, Fehler nach stderr
         int argc = 0;
         wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -300,6 +321,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         for (int i = 1; i < argc; i++) {
             if (wcscmp(argv[i], L"--silent") == 0) silent = true;
             if (wcscmp(argv[i], L"--no-desktop") == 0) desktop = false;
+            if (wcscmp(argv[i], L"--error") == 0) shot_error = true;
+            if (i + 1 < argc && wcscmp(argv[i], L"--screenshot") == 0) shot = argv[++i];
+            else if (i + 1 < argc && wcscmp(argv[i], L"--lang") == 0) g_en = wcscmp(argv[++i], L"en") == 0;
+            else if (i + 1 < argc && wcscmp(argv[i], L"--theme") == 0) shot_theme = argv[++i];
         }
         LocalFree(argv);
         if (silent) {
@@ -311,11 +336,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
+    ui::set_theme(shot_theme.empty() ? ui::system_prefers_dark() : shot_theme == L"dark");   // wie der Launcher-Standard "Wie Windows"
     WNDCLASSW wc = {};
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hbrBackground = ui::theme.brush;
     wc.lpszClassName = L"DivaSetup";
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP));
     RegisterClassW(&wc);
@@ -325,25 +351,59 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     const std::wstring title = L"DIVA PSP Recomp " + std::wstring(VERSION) + L" – Setup";
     g_wnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
                             nullptr, nullptr, inst, nullptr);
+    ui::dark_caption(g_wnd);
     g_font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_big = CreateFontW(-24, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    mk(L"STATIC", (L"DIVA PSP Recomp " + std::wstring(VERSION)).c_str(), 0, 24, 18, 510, 34, 0, g_font_big);
-    const std::wstring text = setup_text();
-    g_text = mk(L"STATIC", text.c_str(), 0, 24, 62, 510, 130, 0, g_font);
+    g_font_big = CreateFontW(-28, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    mk(L"STATIC", (L"DIVA PSP Recomp " + std::wstring(VERSION)).c_str(), SS_NOPREFIX, 24, 16, 410, 40, 0, g_font_big);
+    const std::wstring text = ui::wrap_text(g_font, setup_text(), 500);
+    g_text = mk(L"STATIC", text.c_str(), SS_NOPREFIX, 24, 66, 510, 126, 0, g_font);
     g_btn_de = mk(L"BUTTON", L"DE", WS_TABSTOP, 444, 20, 44, 28, ID_DE, g_font);   // Sprache oben rechts
     g_btn_en = mk(L"BUTTON", L"EN", WS_TABSTOP, 492, 20, 44, 28, ID_EN, g_font);
     EnableWindow(g_btn_de, g_en);
     EnableWindow(g_btn_en, !g_en);
-    g_ck_desktop = mk(L"BUTTON", T(L"Verknüpfung auf dem Desktop anlegen", L"Create a desktop shortcut"), BS_AUTOCHECKBOX | WS_TABSTOP, 24, 196,
-                      400, 24, ID_DESKTOP, g_font);
+    g_ck_desktop = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 196, 18, 24, ID_DESKTOP, g_font);
+    g_lbl_desktop = mk(L"STATIC", T(L"Verknüpfung auf dem Desktop anlegen", L"Create a desktop shortcut"), SS_NOTIFY, 46, 198, 400, 24,
+                       ID_DESKTOP_LABEL, g_font);
     SendMessageW(g_ck_desktop, BM_SETCHECK, BST_CHECKED, 0);
-    g_status = mk(L"STATIC", L"", 0, 24, 230, 510, 24, 0, g_font);
+    g_status = mk(L"STATIC", L"", SS_NOPREFIX, 24, 230, 510, 24, 0, g_font);
     g_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | PBS_MARQUEE, 24, 258, 510, 10, g_wnd, nullptr, inst, nullptr);
     g_btn_ok = mk(L"BUTTON", T(L"Installieren", L"Install"), BS_DEFPUSHBUTTON | WS_TABSTOP, 254, 280, 140, 34, ID_OK, g_font);
     g_btn_cancel = mk(L"BUTTON", T(L"Abbrechen", L"Cancel"), WS_TABSTOP, 404, 280, 130, 34, ID_CANCEL, g_font);
+    if (ui::theme.dark)
+        for (HWND c : {g_ck_desktop, g_progress}) SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
     if (!find_payload().second) {   // Stub ohne Paket
         SetWindowTextW(g_status, T(L"Kein Installationspaket in dieser Datei (nur der Setup-Rumpf).", L"No installation package in this file (setup stub only)."));
         EnableWindow(g_btn_ok, FALSE);
+    }
+    if (!shot.empty()) {   // Testmodus: Bild des Fensters (bzw. der Fehlermeldung) speichern und beenden
+        ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(g_wnd);
+        Sleep(300);
+        if (shot_error) {
+            static std::wstring file;
+            file = shot;
+            SetTimer(nullptr, 0, 500, [](HWND, UINT, UINT_PTR id, DWORD) {
+                HWND p = GetLastActivePopup(g_wnd);
+                if (!p || p == g_wnd) return;
+                KillTimer(nullptr, id);
+                ui::save_window_bmp(p, file, false);
+                PostMessageW(p, WM_CLOSE, 0, 0);
+            });
+            PostMessageW(g_wnd, WM_FINISHED, 0, (LPARAM) new std::wstring(T(L"Der Launcher läuft noch. Bitte schließe ihn und starte das Setup erneut.",
+                                                                            L"The launcher is still running. Please close it and start the setup again.")));
+            MSG m;
+            for (int i = 0; i < 2 && GetMessageW(&m, nullptr, 0, 0) > 0;) {   // WM_FINISHED zeigt die Meldung (modal)
+                if (m.message == WM_FINISHED) i = 2;
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        } else {
+            MSG m;
+            for (ULONGLONG end = GetTickCount64() + 300; GetTickCount64() < end; Sleep(10))
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            ui::save_window_bmp(g_wnd, shot, false);
+        }
+        return 0;
     }
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);

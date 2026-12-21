@@ -1,4 +1,4 @@
-// Threads und Zeit, erste Funktionen aus T20 (Rest in stubs/)
+// Threads und Zeit, T20 (Synchronisation in thread_sync.cpp, Fehlendes in stubs/)
 // Fehlercodes nach PPSSPP (Core/HLE/sceKernelThread.cpp)
 #include "../src/rt.h"
 

@@ -1,13 +1,14 @@
 // --window: zeigt pro VBlank den Framebuffer aus sceDisplaySetFrameBuf (480x272, 565/5551/4444/8888 wie PPSSPP).
-// Bis der GE-Renderer da ist, steht nur der VRAM-Inhalt drin.
+// Ohne D3D11 wird der VRAM-Inhalt per GDI gezeigt.
 #include <windows.h>
 #include <xinput.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
-#include <thread>
 #include <cstring>
+#include <deque>
+#include <thread>
 #include <vector>
 
 #include "rt.h"
@@ -32,17 +33,76 @@ uint64_t wall_us() {
     LARGE_INTEGER n; QueryPerformanceCounter(&n);
     return (uint64_t)(n.QuadPart * 1000000 / f.QuadPart);
 }
-struct InRec { uint32_t bit = 0; uint64_t down = 0, game = 0, shown = 0; bool open = false; };
+struct InRec { uint32_t bit = 0; uint64_t down = 0, game = 0, shown = 0; bool open = false; uint64_t delay = 0; };
 InRec g_in;
 std::atomic<uint64_t> g_key_down[4];          // Zeit des letzten Tastendrucks W, D, S, A
 const uint32_t FACE_BITS[4] = {0x1000, 0x2000, 0x4000, 0x8000};
 const char* const FACE_NAMES[4] = {"Dreieck", "Kreis", "Kreuz", "Quadrat"};
 
+// Feste Latenz (settings.ini latency=on, latency_ms 50..500): Die Tasten gehen um g_delay_us verzögert ans Spiel. Bei jedem
+// Druck auf eine Aktionstaste misst die Runtime die Zeit Taste->Bild, zieht die eigene Verzögerung ab (= Weg des Programms)
+// und mittelt; die Verzögerung wird so nachgestellt, dass Weg + Verzögerung = Wunschwert (nicht unter 0, höchstens 500 ms).
+// Ist der eigene Weg schon länger als der Wunschwert, bleibt die Verzögerung 0 (früher als möglich geht nicht).
+struct Edge { uint64_t t; uint32_t bit; bool down; };
+std::deque<Edge> g_edges;                     // noch nicht ans Spiel gegebene Tastenwechsel
+uint32_t g_raw_last = 0, g_delayed = 0;       // Tasten echt / wie das Spiel sie sieht
+uint64_t g_last_poll = 0;
+uint64_t g_raw_down[4];                       // echter Zeitpunkt des letzten Drucks je Aktionstaste
+std::atomic<uint64_t> g_delay_us{0};
+double g_path_ms = -1;                        // gemittelter Weg Taste->Bild ohne Verzögerung, -1 = noch nicht gemessen
+const double PATH_GUESS_MS = 40;              // Annahme bis zur ersten Messung
+
+int latency_target() { return g_opt.latency ? std::clamp(g_opt.latency_ms, 50, 500) : 0; }   // 0 = aus
+
+void latency_update(double measured_ms, uint64_t delay_us) {
+    if (!latency_target()) return;
+    const double path = std::clamp(measured_ms - delay_us / 1000.0, 0.0, 300.0);
+    g_path_ms = g_path_ms < 0 ? path : g_path_ms * 0.7 + path * 0.3;
+    const double d = std::clamp(latency_target() - g_path_ms, 0.0, 500.0);
+    g_delay_us = (uint64_t)(d * 1000.0);
+}
+
+// Tastenwechsel merken und um die Verzögerung später ans Spiel geben (ohne Wunsch-Latenz sofort)
+uint32_t delay_buttons(uint32_t raw, uint64_t t) {
+    if (latency_target() && g_path_ms < 0 && !g_delay_us)   // vor der ersten Messung: geschätzter Weg
+        g_delay_us = (uint64_t)(std::max(0.0, latency_target() - PATH_GUESS_MS) * 1000.0);
+    const uint32_t ch = raw ^ g_raw_last;
+    Edge fresh[32];
+    int n = 0;
+    for (int bit = 0; bit < 32; bit++) {
+        const uint32_t m = 1u << bit;
+        if (!(ch & m)) continue;
+        const bool down = (raw & m) != 0;
+        uint64_t et = t;
+        for (int i = 0; i < 4; i++)
+            if (down && FACE_BITS[i] == m) {
+                const uint64_t k = g_key_down[i];   // Tastatur: genauer Zeitpunkt aus der 1-kHz-Abfrage
+                if (k > g_last_poll && k <= t) et = k;
+                g_raw_down[i] = et;
+            }
+        fresh[n++] = {et, m, down};
+    }
+    std::sort(fresh, fresh + n, [](const Edge& a, const Edge& b) { return a.t < b.t; });
+    for (int i = 0; i < n; i++) g_edges.push_back(fresh[i]);
+    g_raw_last = raw;
+    g_last_poll = t;
+    const uint64_t d = latency_target() ? g_delay_us.load() : 0;
+    while (!g_edges.empty() && g_edges.front().t + d <= t) {
+        const Edge& e = g_edges.front();
+        g_delayed = e.down ? (g_delayed | e.bit) : (g_delayed & ~e.bit);
+        g_edges.pop_front();
+    }
+    return g_delayed;
+}
+
 void in_close(const char* why) {
     if (!g_in.open) return;
     g_in.open = false;
     int i = 0; while (i < 3 && FACE_BITS[i] != g_in.bit) i++;
-    if (g_in.shown) overlay_latency((g_in.shown - g_in.down) / 1000.0);
+    if (g_in.shown) {
+        overlay_latency((g_in.shown - g_in.down) / 1000.0);
+        latency_update((g_in.shown - g_in.down) / 1000.0, g_in.delay);
+    }
     if (!g_opt.input_log) return;
     psp_log(PSP_LOG_INFO, "INPUT", "%s: Taste->Spiel %.1f ms, ->Bild %.1f ms, Tonpuffer %d ms, %s", FACE_NAMES[i],
             (g_in.game - g_in.down) / 1000.0, g_in.shown ? (g_in.shown - g_in.down) / 1000.0 : -1.0, audio_queued_ms(), why);
@@ -208,7 +268,7 @@ void window_vblank(const uint8_t* mem) {
     const uint32_t bpp = g_fb_format == 3 ? 4 : 2;
     if (!mem_valid(base, g_fb_stride * 271 * bpp + 480 * bpp)) return;
     // D3D11: Hat die GPU in diesen Framebuffer gezeichnet, zeigt die Swapchain ihr Renderziel. Pixel nur für
-    // --shot zurücklesen. Sonst wie bisher aus dem VRAM.
+    // --shot zurücklesen. Sonst aus dem VRAM.
     const uint32_t gpu_fb = 0x04000000u | (base & 0x1FFFF0u);   // Schlüssel wie im Renderer (Adresse aus 0x9C)
     const bool gpu = g_wnd && gpu_active(), gpu_drawn = gpu && gpu_has_target(gpu_fb);
     if (gpu_drawn) {
@@ -311,20 +371,22 @@ uint32_t ctrl_buttons() {
     const uint64_t now = time_us();
     for (const auto& p : g_opt.presses)
         if (now >= p.first && now < p.first + 250000) b |= p.second;
-    if (g_wnd) {   // neu gedrückte Aktionstaste: Latenzmessung beginnen (Overlay, --input-log)
+    const uint64_t t = wall_us();
+    b = delay_buttons(b, t);   // feste Latenz; ohne Einstellung unverändert
+    if (g_wnd) {   // neu gedrückte Aktionstaste (wie das Spiel sie sieht): Latenzmessung beginnen (Overlay, --input-log)
         static uint32_t last = 0;
         static uint64_t rel_seen[4] = {};   // letzte Abfrage, bei der das Spiel die Taste losgelassen sah
         const uint32_t fresh = b & ~last;
         last = b;
-        const uint64_t t = wall_us();
+        const uint64_t d = latency_target() ? g_delay_us.load() : 0;
         bool started = false;
         for (int i = 0; i < 4; i++) {
             if (!(b & FACE_BITS[i])) { rel_seen[i] = t; continue; }
             if (started || !(fresh & FACE_BITS[i])) continue;
             in_close("Treffer: noch nicht erkennbar");
             // nur wenn nach dem letzten gesehenen Loslassen (sonst z.B. Doppeltippen zwischen zwei Abfragen, Messung zu lang)
-            const uint64_t k = g_key_down[i];
-            g_in = InRec{FACE_BITS[i], (k && k >= rel_seen[i] && t - k < 200000) ? k : t, t, 0, true};
+            const uint64_t k = g_raw_down[i];   // echter Druck (vor der Verzögerung)
+            g_in = InRec{FACE_BITS[i], (k && (d || k >= rel_seen[i]) && t - k < 200000 + d) ? k : t, t, 0, true, d};
             started = true;
         }
     }

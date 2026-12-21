@@ -1,0 +1,6 @@
+// Ressourcen des Setups: Programm-Icon und Symbole der Meldungen (wie im Launcher)
+#include "launcher_res.h"
+
+IDI_APP       ICON "res/app.ico"
+IDI_ERROR_    ICON "res/error.ico"
+IDI_SUCCESS   ICON "res/success.ico"

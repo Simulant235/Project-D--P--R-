@@ -1,6 +1,6 @@
-﻿// cheats.cpp: Überlebensmodus „Lebensbalken sinkt nicht“ (settings.ini survival=on, Schalter im Launcher).
+// Überlebensmodus „Lebensbalken sinkt nicht“ (settings.ini survival=on, Schalter im Launcher).
 // Setzt in der Tabelle der Lebensbalken-Änderung je Bewertung die negativen Einträge jedes Bild (VBlank) auf 0.
-// Nur 1st (die Alpha baut nur 1st). Adressen im CWCheat-Format (relativ zu 0x08800000), selbst im Speicher gefunden.
+// Nur 1st. Adressen im CWCheat-Format (relativ zu 0x08800000), selbst im Speicher gefunden.
 #include <windows.h>
 
 #include <cstdint>

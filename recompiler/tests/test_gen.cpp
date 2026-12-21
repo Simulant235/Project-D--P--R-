@@ -1,5 +1,4 @@
 // synthetisches MIPS-Programm, von Hand gebaut -> Recompiler, dazu test_defs.h; läuft in exec_tests.c
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 

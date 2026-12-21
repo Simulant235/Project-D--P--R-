@@ -158,7 +158,7 @@ int main() {
     thread_start(id, 0, 0);
     scheduler_run();
     printf("Ablauf: %s\n", g_trace.c_str());
-    check("Reihenfolge rbBRc dM D", g_trace.find("rbBR") == 0);
+    check("Reihenfolge beginnt mit rbBR", g_trace.find("rbBR") == 0);
     check("Mutex-Übergabe: d vor M vor D", g_trace.find('d') < g_trace.find('M') && g_trace.find('M') != std::string::npos);
     printf("%d Pruefungen, %d Fehler\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

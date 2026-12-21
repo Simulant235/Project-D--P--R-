@@ -6,8 +6,8 @@
 // Texturfunktion, Alphatest, Blending, Tiefentest und Scissor auf der GPU, dazu die Anzeige im Fenster (Swapchain).
 // Die GPU zeichnet in eigene Renderziele (eines je Framebuffer-Adresse) in interner Auflösung 480x272 mal scale.
 // Der VRAM-Framebuffer wird dabei nicht beschrieben: 1st liest das gezeichnete Bild nie zurück
-// (docs/analysis/ge-usage.md: keine Texturen aus dem VRAM). Zeigt das Spiel einen Framebuffer, den die GPU nie
-// gezeichnet hat, wird der VRAM-Inhalt angezeigt (wie bisher).
+// (keine Texturen aus dem VRAM). Zeigt das Spiel einen Framebuffer, den die GPU nie
+// gezeichnet hat, wird der VRAM-Inhalt angezeigt.
 // Schreibt die CPU in einen Framebuffer im VRAM (z.B. die Videobilder von sceMpegAvcDecode), merkt das eine
 // Prüfsumme des VRAM-Bereichs (einmal pro Bild, vor dem ersten Zeichnen bzw. vor der Anzeige) und übernimmt den
 // VRAM-Inhalt ins Renderziel; die GE zeichnet danach darüber.
@@ -60,7 +60,7 @@ void gpu_draw(const GpuState& st, const uint32_t* rgba, const GpuVtx* v, int n);
 bool gpu_has_target(uint32_t fb);
 // Spiel-Thread (VBlank, vor Rücklesen/Anzeige): von der CPU geänderten VRAM-Inhalt ins Renderziel übernehmen
 void gpu_sync_vram(uint32_t fb, const uint8_t* mem, uint32_t stride);
-// Spiel-Thread: Bild des Framebuffers auf 480x272 (0x00RRGGBB) zurücklesen (Fall B der Alpha, --shot)
+// Spiel-Thread: Bild des Framebuffers auf 480x272 (0x00RRGGBB) zurücklesen (--shot)
 bool gpu_readback(uint32_t fb, uint32_t* out);
 // Spiel-Thread: Framebuffer anzeigen. vram_pixels (480x272, 0x00RRGGBB) nur, wenn die GPU ihn nicht gezeichnet hat.
 // dump_bmp: angezeigtes Bild (Backbuffer, Fenstergröße) zusätzlich als BMP speichern (--shot mit D3D11)

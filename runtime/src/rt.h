@@ -28,9 +28,9 @@ inline constexpr const char* PAD_NAMES[12] = {"up", "right", "down", "left", "ea
 
 struct Options {
     std::string iso, eboot, log_path, save_dir, ipc;
-    std::string game = "1st";       // Spiel (Überlebensmodus nur für 1st); die Alpha baut nur 1st
+    std::string game = "1st";       // Überlebensmodus gibt es nur für 1st
     // settings.ini key_<knopf> = <VK> [<VK>]: zwei Tastatur-Tasten je PSP-Knopf (0 = keine); pad_<knopf> = <position>.
-    // Fehlt ein Schlüssel, gilt die bisherige Belegung (Pfeile, D/L, S/K, A/J, W/I, Enter, Leertaste, Q, E).
+    // Fehlt ein Schlüssel, gilt die Standardbelegung (Pfeile, D/L, S/K, A/J, W/I, Enter, Leertaste, Q, E).
     int key_vk[12][2] = {{0x26, 0}, {0x27, 0}, {0x28, 0}, {0x25, 0}, {'D', 'L'}, {'S', 'K'}, {'A', 'J'}, {'W', 'I'},
                          {0x0D, 0}, {0x20, 0}, {'Q', 0}, {'E', 0}};
     uint32_t pad_src[12] = {0x10, 0x20, 0x40, 0x80, 0x2000, 0x4000, 0x8000, 0x1000, 0x8, 0x1, 0x100, 0x200};
@@ -46,6 +46,8 @@ struct Options {
     bool wireframe = false;   // settings.ini wireframe=on (Fun-Modus, nur D3D11): 3D-Flächen nur als Linien
     bool mouse = false;       // settings.ini mouse=on: links Kreis, rechts Kreuz, Rad hoch/runter
     bool survival = false;    // settings.ini survival=on: Lebensbalken sinkt nicht (cheats.cpp)
+    bool latency = false;     // settings.ini latency=on: feste Latenz Taste->Bild (window.cpp)
+    int latency_ms = 50;      // settings.ini latency_ms=: Wert dazu, 50..500 ms (Standard 50)
     bool mute = false;        // --mute: kein Ton
     bool overlay = false;     // --overlay: Leistungsanzeige gleich beim Start an (sonst F3)
     std::string settings_path;       // --settings <datei>

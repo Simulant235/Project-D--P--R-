@@ -15,7 +15,7 @@ namespace rt {
 namespace {
 
 // VBlank 59,94 Hz; mit fps=60/120/240 entsprechend öfter. Die Spielzeit läuft nach der Uhr.
-static uint64_t vblank_period() {
+uint64_t vblank_period() {
     static const uint64_t p = [] {
         const int f = g_opt.fps >= 240 ? 240 : g_opt.fps >= 120 ? 120 : g_opt.fps >= 60 ? 60 : 30;
         return 16683ull * 30 / f;
@@ -144,10 +144,10 @@ void run_interrupts() {
     g_intr_disabled = 0;
 }
 
-uint64_t g_idle_us = 0;
+uint64_t g_idle_us = 0;   // Zeit im Leerlauf (Statistik PERF)
 } // namespace
 uint64_t g_perf_ge_us = 0;
-namespace {   // Zeit im Leerlauf (Statistik PERF)
+namespace {
 
 void sleep_until(uint64_t target) {
     const uint64_t t0 = time_us();
@@ -326,7 +326,7 @@ void thread_yield() {
 
 int thread_terminate(int id, bool delete_thread) {
     Thread* t = thread_by_id(id);
-    if (!t || t == g_cur) return (int)0x80020198u;   // UNKNOWN_THID (sich selbst beenden geht über ExitThread)
+    if (!t || t == g_cur) return (int)SCE_KERNEL_ERROR_UNKNOWN_THID;   // sich selbst beenden geht über ExitThread
     if (t->state != ThreadState::Dormant && t->state != ThreadState::Dead) {
         psp_log(PSP_LOG_INFO, "THREAD", "terminate '%s' id=0x%X", t->name.c_str(), t->id);
         t->state = ThreadState::Dead;

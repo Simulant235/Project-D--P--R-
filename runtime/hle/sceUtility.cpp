@@ -2,8 +2,8 @@
 // Savedata als Datei (savedata()), PARAM.SFO/Icons/Größenabfragen fehlen.
 // Dialogstatus wie PSP: 0 NONE, 1 INITIALIZE, 2 RUNNING, 3 FINISHED, 4 SHUTDOWN
 #include <cstdio>
-#include <filesystem>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 

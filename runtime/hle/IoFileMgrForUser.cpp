@@ -3,6 +3,7 @@
 //   umd0:, umd1:   ganze Disc als Blockgerät (Sektoren)
 //   ms0:, fatms0:  Memory Stick = Ordner auf dem PC (--save-dir, sonst "memstick" neben der exe)
 // Async-Aufrufe laufen sofort, Ergebnis kommt mit WaitAsync/PollAsync. Fehlercodes nach PPSSPP (Core/HLE/sceIo.cpp).
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>

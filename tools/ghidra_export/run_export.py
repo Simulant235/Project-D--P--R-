@@ -8,21 +8,20 @@ Ergebnis generated/analysis/<name>/*.json (functions, imports, exports, relocati
 stammt aus dem Spiel: nicht einchecken.
 
 Umgebungsvariablen:
-    GHIDRA_HOME  (Standard C:\\Tools\\ghidra_12.2_PUBLIC)
-    JAVA_HOME    (Standard C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.5.8-hotspot; Ghidra 12.2 braucht JDK 25)
+    GHIDRA_HOME  Ghidra-Ordner; fehlt sie, wird analyzeHeadless im PATH gesucht
+    JAVA_HOME    JDK für Ghidra (Ghidra 12.2 braucht JDK 25); fehlt sie, sucht Ghidra selbst
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-DEFAULT_GHIDRA = r"C:\Tools\ghidra_12.2_PUBLIC"
-DEFAULT_JAVA = r"C:\Program Files\Eclipse Adoptium\jdk-25.0.5.8-hotspot"
 
 
 def main() -> int:
@@ -49,15 +48,16 @@ def main() -> int:
         print(f"Fehler: kein ELF (Magic {magic.hex()})", file=sys.stderr)
         return 1
 
-    ghidra = Path(os.environ.get("GHIDRA_HOME", DEFAULT_GHIDRA))
-    headless = ghidra / "support" / "analyzeHeadless.bat"
-    if not headless.is_file():
-        print(f"Fehler: {headless} nicht gefunden (GHIDRA_HOME setzen)", file=sys.stderr)
+    script = "analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless"
+    if "GHIDRA_HOME" in os.environ:
+        headless = Path(os.environ["GHIDRA_HOME"]) / "support" / script
+    else:
+        found = shutil.which(script)
+        headless = Path(found) if found else None
+    if not headless or not headless.is_file():
+        print("Fehler: Ghidra nicht gefunden (GHIDRA_HOME auf den Ghidra-Ordner setzen)", file=sys.stderr)
         return 1
     env = dict(os.environ)
-    env.setdefault("JAVA_HOME", DEFAULT_JAVA)
-    if "JAVA_HOME" not in os.environ:
-        env["JAVA_HOME"] = DEFAULT_JAVA
 
     out = Path(args.out).resolve() if args.out else ROOT / "generated" / "analysis" / args.name
     proj_dir = ROOT / "generated" / "ghidra"

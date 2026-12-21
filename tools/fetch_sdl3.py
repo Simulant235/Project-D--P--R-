@@ -11,8 +11,8 @@ def main():
     if os.path.exists(os.path.join(DEST, "include", "SDL3", "SDL.h")):
         print("SDL3 ist schon da:", os.path.abspath(DEST)); return 0
     print("lade", URL)
-    data = urllib.request.urlopen(URL).read()
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
+    archive = urllib.request.urlopen(URL).read()
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
         root = f"SDL3-{VERSION}/"
         for n in z.namelist():
             if not n.startswith(root) or n.endswith("/"): continue

@@ -1,4 +1,4 @@
-// audio_out.cpp (T23): Tonausgabe über WASAPI (geteilter Modus, ereignisgesteuert, ~10 ms Puffer), Ersatz waveOut.
+// audio_out.cpp (T23): Tonausgabe über WASAPI (geteilter Modus, ereignisgesteuert, ~10 ms Puffer), waveOut nur als Ersatz.
 // Jede Ausgabe des Spiels (sceAudio-Kanäle, Output2, Vaudio) landet als 16-Bit-Stereo in einer eigenen Warteschlange;
 // ein eigener Host-Thread mischt alle Warteschlangen und gibt sie mit 44,1 kHz aus (Windows wandelt bei Bedarf in das
 // Format des Geräts). Den Takt für das Spiel gibt weiterhin audio_pace() in devices_placeholder.cpp nach der PC-Uhr vor

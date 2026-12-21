@@ -130,7 +130,6 @@ struct Emitter {
         }
     }
 
-
     // COP1, Format S bzw. W. fs = rd, ft = rt, fd = sa
     std::string fpu(const Insn& in) {
         const std::string fs = F(in.rd), ft = F(in.rt), fd = F(in.sa);

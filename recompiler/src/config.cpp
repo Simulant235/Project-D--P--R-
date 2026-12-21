@@ -2,7 +2,6 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <fstream>
-#include <sstream>
 
 #include "recomp.h"
 
